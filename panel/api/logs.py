@@ -6,12 +6,12 @@ API لاگ‌ها
 import asyncio
 import time
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from api.auth import get_current_admin
 from models.admin import Admin
@@ -193,6 +193,26 @@ async def get_log_stats_summary(
                 for log in today_logs
             ),
         }
+    }
+
+
+@router.delete("/cleanup")
+async def cleanup_old_logs(
+    days: int = Query(default=30, ge=0),
+    current_admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """حذف لاگ‌های اتصال قدیمی‌تر از N روز (صفحه لاگ‌ها)"""
+    cutoff = datetime.now() - timedelta(days=days)
+    result = await db.execute(
+        delete(ConnectionLog).where(ConnectionLog.connected_at < cutoff)
+    )
+    await db.commit()
+    deleted = result.rowcount or 0
+    return {
+        "success": True,
+        "message": f"{deleted} لاگ قدیمی‌تر از {days} روز حذف شد",
+        "deleted": deleted,
     }
 
 
