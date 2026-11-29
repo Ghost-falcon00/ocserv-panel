@@ -28,6 +28,9 @@ DEFAULT_BLOCK_SECONDS = 86400  # 1 day
 OCSERV_BLOCK_PORTS = (443,)
 VLESS_BLOCK_PORTS = (8444, 8445, 8446)
 DEFAULT_BLOCK_PORTS = OCSERV_BLOCK_PORTS
+# Every port a block can ever use: the fallback when unblock_ip() has
+# no in-memory record for an IP (e.g. after a restart).
+ALL_BLOCK_PORTS = OCSERV_BLOCK_PORTS + VLESS_BLOCK_PORTS
 
 
 def _newest_excess(items, max_allowed, key):
@@ -77,11 +80,63 @@ class QuotaService:
 
     def __init__(self):
         self._blocked_ips = {}  # IP -> {unblock_time, username, reason}
+        # True once _blocked_ips has been reloaded from the blocked
+        # file (first use — see _ensure_blocked_loaded).
+        self._blocked_loaded = False
 
     # -- IP blocking (iptables + blocked file) -------------------------
 
+    def _ensure_blocked_loaded(self):
+        """Reload ``_blocked_ips`` from the blocked file, once.
+
+        The file and the iptables DROP rules survive a panel restart
+        but the in-memory dict and the scheduled unblock tasks do
+        not. Without this the dashboard shows no blocked IPs, a
+        re-block duplicates the file line and the iptables rule, and
+        unblock_ip() falls back to port 443 only. The file stores no
+        expiry, so reloaded entries get the standard 24h window from
+        now, all block ports (the original split is not stored
+        either — deleting a rule that was never added is a silent
+        no-op), and a fresh unblock task, exactly as a new block
+        would. The file is only ever written by this service, so one
+        load is enough.
+        """
+        if self._blocked_loaded:
+            return
+        self._blocked_loaded = True
+        try:
+            with open(self.BLOCKED_FILE, "r") as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            logger.error(f"Error reading blocked IPs file: {e}")
+            return
+        now = datetime.now()
+        for raw in lines:
+            ip = validated_ip(raw.strip()) if raw.strip() else None
+            if ip is None or ip in self._blocked_ips:
+                continue
+            self._blocked_ips[ip] = {
+                "unblock_time": now + timedelta(seconds=DEFAULT_BLOCK_SECONDS),
+                "blocked_at": now,
+                "username": "",
+                "reason": "restored",
+                "ports": ALL_BLOCK_PORTS,
+            }
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # No running loop (e.g. called from a sync context
+                # outside the app): the entry still expires out of
+                # the dict via get_blocked_ips; the unblock task is
+                # skipped rather than crashing the caller.
+                continue
+            loop.create_task(self._unblock_ip_later(ip, DEFAULT_BLOCK_SECONDS))
+
     def _is_blocked(self, ip: str) -> bool:
         """True if ``ip`` is still inside its temporary block window."""
+        self._ensure_blocked_loaded()
         existing = self._blocked_ips.get(ip)
         return (
             existing is not None
@@ -98,6 +153,15 @@ class QuotaService:
         )
 
     def _blocked_file_add(self, ip: str):
+        # The file survives restarts while _blocked_ips does not, so
+        # the IP may already be listed (reloaded on first use, or
+        # written by another path); never write a duplicate line.
+        try:
+            with open(self.BLOCKED_FILE, "r") as f:
+                if any(line.strip() == ip for line in f):
+                    return
+        except FileNotFoundError:
+            pass
         with open(self.BLOCKED_FILE, "a") as f:
             f.write(f"{ip}\n")
 
@@ -113,11 +177,18 @@ class QuotaService:
             pass
 
     def _blocked_ports(self, ip: str) -> tuple:
-        """Ports recorded for ``ip`` (default 443 when no record)."""
+        """Ports recorded for ``ip``.
+
+        No record (e.g. the panel restarted before the reload ran, or
+        the line came from elsewhere): remove the DROP rules for
+        every port a block can use, so a VLESS block's 8444/8445/8446
+        rules are not left behind. Deleting a rule that was never
+        added is a silent no-op.
+        """
         if ip in self._blocked_ips:
             return tuple(self._blocked_ips[ip].get("ports", DEFAULT_BLOCK_PORTS)
                          or DEFAULT_BLOCK_PORTS)
-        return DEFAULT_BLOCK_PORTS
+        return ALL_BLOCK_PORTS
 
     async def _temp_block_ip(self, ip: str, username: str = "", seconds: int = DEFAULT_BLOCK_SECONDS, ports: tuple = OCSERV_BLOCK_PORTS):
         """
@@ -220,13 +291,19 @@ class QuotaService:
             if ip is None:
                 return False
 
+            # Reload first: without it a restart leaves the dict
+            # empty and _blocked_ports falls back to the all-ports
+            # default for an IP whose record is in fact in the file.
+            self._ensure_blocked_loaded()
+
             # Remove IP from blocked file
             self._blocked_file_remove(ip)
 
             # Remove iptables rules as backup (argument list, no shell).
             # دقیقاً همان رول‌هایی حذف می‌شوند که موقع بلاک اضافه شده‌اند
             # (پورت‌ها در رکورد _blocked_ips ذخیره شده‌اند؛ اگر رکوردی
-            # نباشد، رفتار قدیمی — فقط 443 — حفظ می‌شود).
+            # نباشد — مثلاً بعد از ری‌استارت — همه پورت‌ها حذف می‌شوند
+            # تا رول VLESS جا نماند).
             for port in self._blocked_ports(ip):
                 self._iptables("-D", ip, port)
 
@@ -241,6 +318,7 @@ class QuotaService:
 
     def get_blocked_ips(self) -> list:
         """دریافت لیست IP های بلاک شده"""
+        self._ensure_blocked_loaded()
         result = []
         now = datetime.now()
 
