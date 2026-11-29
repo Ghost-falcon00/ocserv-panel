@@ -25,7 +25,10 @@ default was the hardcoded "/home/botdev/ocserv-panel".)
 (scripts/xray-online.py) — پس در هر sync باید حفظ شود.
 
 در هر خطا، با پیام واضح و کد خروج غیرصفر خارج می‌شود و کانفیگ خراب
-هرگز جای کانفیگ سالم را نمی‌گیرد. هیچ کلید خصوصی یا رمزی اینجا نیست.
+هرگز جای کانفیگ سالم را نمی‌گیرد: پیش از جایگزینی با `xray -test`
+تست می‌شود، و اگر ری‌استارت یا بررسی وضعیت بعد از جایگزینی شکست
+بخورد، کانفیگ قبلی از بکاپ برگردانده و Xray دوباره ری‌استارت می‌شود.
+هیچ کلید خصوصی یا رمزی اینجا نیست.
 """
 
 import json
@@ -179,19 +182,32 @@ def main() -> int:
         return 1
 
     # تست موفق: بکاپ کانفیگ قبلی، جایگزینی اتمیک، ری‌استارت Xray.
+    # اگر ری‌استارت یا بررسی وضعیت شکست بخورد، کانفیگ قبلی را از بکاپ
+    # برمی‌گردانیم و Xray را دوباره ری‌استارت می‌کنیم — وگرنه کانفیگ
+    # جدید (که Xray با آن بالا نیامده) سر جایش می‌ماند و Xray خاموش
+    # است، با اینکه بکاپ سالم همان‌جا بود.
+    backup = None
+    replaced = False
     try:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = XRAY_CONFIG.with_name(f"config.json.bak.{stamp}")
         shutil.copy2(XRAY_CONFIG, backup)
         prune_backups(XRAY_CONFIG.parent)
         os.replace(tmp_path, XRAY_CONFIG)
+        replaced = True
         run(["systemctl", "restart", "xray"], "systemctl restart xray")
         status = run(["systemctl", "is-active", "xray"], "systemctl is-active xray")
         if status != "active":
-            _error(f"xray is not active after restart: {status}")
-            return 1
+            raise RuntimeError(f"xray is not active after restart: {status}")
     except Exception as e:
         _error(str(e))
+        if replaced and backup is not None:
+            try:
+                shutil.copy2(backup, XRAY_CONFIG)
+                run(["systemctl", "restart", "xray"], "systemctl restart xray (rollback)")
+                _error("rolled back to the previous config and restarted xray")
+            except Exception as rollback_err:
+                _error(f"rollback failed: {rollback_err}")
         return 1
 
     print(
