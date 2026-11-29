@@ -115,6 +115,12 @@ class BlockingService:
     def __init__(self):
         self.blocked_domains: set = set()
         self.settings: Dict = {}
+        # True when the last load_settings() call failed (corrupt /
+        # unreadable settings file). While set, save_settings() refuses
+        # to overwrite the on-disk file and update_blocklists()
+        # refuses to rebuild, so a corrupt file can never be clobbered
+        # with in-memory state that was never loaded from it.
+        self._settings_load_failed: bool = False
 
     async def load_settings(self) -> Dict:
         """بارگذاری تنظیمات از فایل"""
@@ -122,7 +128,10 @@ class BlockingService:
             if os.path.exists(self.SETTINGS_FILE):
                 async with aiofiles.open(self.SETTINGS_FILE, 'r') as f:
                     content = await f.read()
-                    self.settings = json.loads(content)
+                    loaded = json.loads(content)
+                if not isinstance(loaded, dict):
+                    raise ValueError("blocking settings file is not a JSON object")
+                self.settings = loaded
             else:
                 self.settings = {
                     "ads": False,
@@ -134,14 +143,29 @@ class BlockingService:
                     "whitelist": [],
                     "last_update": None,
                 }
+            self._settings_load_failed = False
             return self.settings
         except Exception as e:
             logger.error(f"Error loading blocking settings: {e}")
-            return {}
+            # Preserve the previous in-memory settings instead of
+            # returning {}: the old {} return let the next save
+            # overwrite the settings file with an empty dict, losing
+            # custom domains / whitelist stored in it.
+            self._settings_load_failed = True
+            return self.settings
 
     async def save_settings(self) -> bool:
         """ذخیره تنظیمات"""
         try:
+            if self._settings_load_failed and os.path.exists(self.SETTINGS_FILE):
+                # The settings file could not be read, so the
+                # in-memory settings were never loaded from it;
+                # writing them now would destroy whatever custom
+                # domains / whitelist the file still holds.
+                logger.error(
+                    "Refusing to overwrite blocking settings file after a failed load"
+                )
+                return False
             os.makedirs(os.path.dirname(self.SETTINGS_FILE), exist_ok=True)
             async with aiofiles.open(self.SETTINGS_FILE, 'w') as f:
                 await f.write(json.dumps(self.settings, indent=2, default=str))
@@ -211,8 +235,14 @@ class BlockingService:
         """حذف دامنه از لیست سفید (استثنا)"""
         return await self._modify_domain_list(self.WHITELIST_KEY, domain, False)
 
-    async def fetch_blocklist(self, url: str) -> set:
-        """دانلود بلاک‌لیست از یک URL"""
+    async def fetch_blocklist(self, url: str) -> Optional[set]:
+        """دانلود بلاک‌لیست از یک URL
+
+        Returns None when the fetch fails (network error, non-200
+        status) so the caller can tell a failed source apart from a
+        source that legitimately yielded no domains; an empty set is
+        only returned for a successful fetch.
+        """
         domains = set()
 
         try:
@@ -226,16 +256,33 @@ class BlockingService:
                             if domain:
                                 domains.add(domain)
 
+                        return domains
+                    logger.error(
+                        f"Error fetching blocklist from {url}: HTTP {response.status}"
+                    )
+                    return None
+
         except Exception as e:
             logger.error(f"Error fetching blocklist from {url}: {e}")
-
-        return domains
+            return None
 
     async def update_blocklists(self) -> bool:
         """بروزرسانی تمام بلاک‌لیست‌ها"""
         await self.load_settings()
 
+        if self._settings_load_failed:
+            # Settings could not be read, so the in-memory settings
+            # are stale/empty; rebuilding from them would drop custom
+            # domains and whitelist entries from the hosts/dnsmasq
+            # files. Keep the previous list untouched.
+            logger.error(
+                "Not rebuilding blocklists: blocking settings failed to load, "
+                "keeping previous list"
+            )
+            return False
+
         all_domains = set()
+        failed_sources = []
 
         # جمع‌آوری دامنه‌ها از منابع فعال
         for category, info in self.BLOCKLIST_SOURCES.items():
@@ -243,8 +290,26 @@ class BlockingService:
                 logger.info(f"Fetching blocklist: {category}")
                 for source_url in info["sources"]:
                     domains = await self.fetch_blocklist(source_url)
+                    if domains is None:
+                        # A failed fetch must not wipe the domains that
+                        # source contributed to the previous list.
+                        failed_sources.append(source_url)
+                        continue
                     all_domains.update(domains)
                     logger.info(f"  - Got {len(domains)} domains from {source_url}")
+
+        if failed_sources:
+            # Rebuild aborted: keep the previous blocked_domains and
+            # the hosts/dnsmasq files exactly as they are. A partial
+            # rebuild from only the successful sources would silently
+            # drop every domain the failed sources used to provide.
+            logger.warning(
+                "Not rebuilding blocklists: %d source(s) failed (%s); "
+                "keeping previous %d domains",
+                len(failed_sources), ", ".join(failed_sources),
+                len(self.blocked_domains),
+            )
+            return False
 
         # اضافه کردن دامنه‌های سفارشی
         custom = self.settings.get("custom_domains", [])
@@ -339,8 +404,43 @@ class BlockingService:
             "last_update": self.settings.get("last_update"),
         }
 
+    async def ensure_blocked_loaded(self) -> bool:
+        """Load the in-memory blocklist from the on-disk hosts file
+        when it is empty (e.g. right after a restart), without
+        downloading anything.
+
+        This is what a read-only search should call instead of
+        update_blocklists(): a search must not trigger a multi-source
+        download, and must not risk wiping the list when a source is
+        unreachable. Returns True when the in-memory set is non-empty
+        afterwards.
+        """
+        if self.blocked_domains:
+            return True
+        try:
+            if not os.path.exists(self.HOSTS_FILE):
+                return False
+            domains = set()
+            async with aiofiles.open(self.HOSTS_FILE, 'r') as f:
+                content = await f.read()
+            for line in content.split('\n'):
+                domain = _parse_blocklist_line(line)
+                if domain:
+                    domains.add(domain)
+            if not domains:
+                return False
+            self.blocked_domains = domains
+            return True
+        except Exception as e:
+            logger.error(f"Error loading blocked domains from disk: {e}")
+            return False
+
     async def search_blocked(self, query: str) -> List[str]:
         """جستجو در دامنه‌های بلاک شده"""
+        if not self.blocked_domains:
+            # Load from disk, not from a network rebuild: search is
+            # read-only and must never download (or wipe) the list.
+            await self.ensure_blocked_loaded()
         query = query.lower()
         results = [d for d in self.blocked_domains if query in d]
         return results[:100]  # حداکثر 100 نتیجه
