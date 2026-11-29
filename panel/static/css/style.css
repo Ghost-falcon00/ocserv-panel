@@ -658,6 +658,18 @@ a:hover {
     color: white;
 }
 
+/* Toggle-active button: amber at rest so it never reads as
+   edit / disconnect / delete; the activate state stays neutral. */
+.btn-icon.toggle-off {
+    color: var(--warning);
+}
+
+.btn-icon.toggle-off:hover {
+    background: var(--warning);
+    border-color: var(--warning);
+    color: white;
+}
+
 .btn-icon svg {
     width: 18px;
     height: 18px;
@@ -3030,6 +3042,17 @@ textarea:focus {
     background: var(--danger);
     color: #fff;
     border-color: var(--danger);
+}
+
+.user-card-btn.toggle-off {
+    color: var(--warning);
+    border-color: rgba(245, 158, 11, 0.4);
+}
+
+.user-card-btn.toggle-off:hover {
+    background: var(--warning);
+    color: #fff;
+    border-color: var(--warning);
 }
 
 /* --- Grouped modal sections --- */

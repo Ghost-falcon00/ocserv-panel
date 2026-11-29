@@ -17,7 +17,7 @@ from models.admin import Admin
 from services.ocserv import ocserv_service
 from services import vless as vless_service
 from api.auth import get_current_admin
-from api.common import get_user_or_404
+from api.common import get_user_or_404, require_superadmin
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
 
@@ -333,6 +333,51 @@ async def disconnect_user(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="خطا در قطع اتصال"
         )
+
+
+@router.post("/{user_id}/toggle-active")
+async def toggle_user_active(
+    user_id: int,
+    current_admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    فعال/غیرفعال کردن کاربر با یک ضربه (فقط سوپرادمین).
+
+    غیرفعال‌سازی: قفل در OCServ + قطع نشست‌های زنده + حذف کلاینت
+    VLESS از Xray (اگر داشت). فعال‌سازی: باز کردن قفل + برگرداندن
+    کلاینت VLESS با همگام‌سازی Xray.
+    """
+    require_superadmin(current_admin)
+    user = await get_user_or_404(db, user_id, with_group=True)
+
+    new_active = not user.is_active
+    user.is_active = new_active
+
+    if new_active:
+        await ocserv_service.unlock_user(user.username)
+    else:
+        await ocserv_service.lock_user(user.username)
+        # قطع نشست‌های زنده تا کاربر بلافاصله بیرون بیفتد، نه در اتصال بعد.
+        if user.is_online:
+            if await ocserv_service.disconnect_user(user.username):
+                user.is_online = False
+                user.current_connections = 0
+                user.last_connection = datetime.utcnow()
+
+    await db.commit()
+    await db.refresh(user)
+
+    # Reload with relationships
+    loaded_user = await _load_user_with_group(db, user.id)
+
+    result_dict = loaded_user.to_dict()
+    # VLESS: فقط وقتی کاربر VLESS دارد همگام‌سازی لازم است؛
+    # load_vless_users فقط کاربران is_active=1 را به Xray می‌دهد، پس
+    # غیرفعال‌سازی کلاینت را حذف و فعال‌سازی دوباره برمی‌گرداند.
+    if user.vless_enabled:
+        await _with_vless_sync(result_dict)
+    return result_dict
 
 
 @router.post("/{user_id}/reset-traffic")

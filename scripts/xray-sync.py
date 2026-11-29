@@ -13,7 +13,7 @@ default was the hardcoded "/home/botdev/ocserv-panel".)
 
 کار اسکریپت:
   1. خواندن (username, vless_uuid) کاربران دارای vless_enabled=1
-     از SQLite پنل (فقط خواندنی، با retry برای قفل دیتابیس).
+     و is_active=1 از SQLite پنل (فقط خواندنی، با retry برای قفل دیتابیس).
   2. بارگذاری /usr/local/etc/xray/config.json و جایگزینی لیست clients
      همه inbound های VLESS (بر اساس tag در vless_public.json) با همان کاربران.
   3. نوشتن کانفیگ جدید در فایل موقت، تست با `xray -test`، و فقط بعد
@@ -89,7 +89,12 @@ def panel_db_path() -> Path:
 
 
 def load_vless_users(db_path: Path) -> list:
-    """خواندن (username, vless_uuid) کاربران VLESS فعال از دیتابیس پنل (فقط خواندنی)."""
+    """خواندن (username, vless_uuid) کاربران VLESS فعال از دیتابیس پنل (فقط خواندنی).
+
+    فقط کاربرانی که هم vless_enabled=1 دارند و هم is_active=1 — کاربر
+    غیرفعال‌شده (با دکمه فعال/غیرفعال یا هر مسیر دیگر) کلاینت Xray
+    ندارد و نمی‌تواند وصل شود؛ فعال‌سازی دوباره با sync بعدی برمی‌گردد.
+    """
     if not db_path.exists():
         raise FileNotFoundError(f"panel database not found: {db_path}")
     last_err = None
@@ -99,7 +104,8 @@ def load_vless_users(db_path: Path) -> list:
             try:
                 rows = conn.execute(
                     "SELECT username, vless_uuid FROM users "
-                    "WHERE vless_enabled = 1 AND vless_uuid IS NOT NULL"
+                    "WHERE vless_enabled = 1 AND vless_uuid IS NOT NULL "
+                    "AND is_active = 1"
                 ).fetchall()
             finally:
                 conn.close()

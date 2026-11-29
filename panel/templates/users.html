@@ -262,6 +262,7 @@
         if (btn.dataset.action === 'edit') editUser(id);
         else if (btn.dataset.action === 'disconnect') disconnectUser(id, username);
         else if (btn.dataset.action === 'delete') deleteUser(id, username);
+        else if (btn.dataset.action === 'toggle-active') toggleUserActive(id, username, btn.dataset.isActive === 'true');
     }
 
     async function loadGroupsList() {
@@ -368,6 +369,20 @@
                             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
                         </svg>
                     </button>
+                    ${user.is_active ? `
+                        <button class="btn-icon toggle-off" data-action="toggle-active" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" data-is-active="true" title="غیرفعال کردن" aria-label="غیرفعال کردن کاربر ${escapeHtml(user.username)}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="6" y="4" width="4" height="16" rx="1"/>
+                                <rect x="14" y="4" width="4" height="16" rx="1"/>
+                            </svg>
+                        </button>
+                    ` : `
+                        <button class="btn-icon" data-action="toggle-active" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" data-is-active="false" title="فعال کردن" aria-label="فعال کردن کاربر ${escapeHtml(user.username)}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <polygon points="6 3 20 12 6 21 6 3"/>
+                            </svg>
+                        </button>
+                    `}
                     ${user.is_online ? `
                         <button class="btn-icon warning" data-action="disconnect" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" title="قطع اتصال" aria-label="قطع اتصال کاربر ${escapeHtml(user.username)}">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -471,6 +486,22 @@
                     </svg>
                     ویرایش
                 </button>
+                ${user.is_active ? `
+                    <button class="btn btn-secondary user-card-btn toggle-off" data-action="toggle-active" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" data-is-active="true" title="غیرفعال کردن" aria-label="غیرفعال کردن کاربر ${escapeHtml(user.username)}">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="6" y="4" width="4" height="16" rx="1"/>
+                            <rect x="14" y="4" width="4" height="16" rx="1"/>
+                        </svg>
+                        غیرفعال
+                    </button>
+                ` : `
+                    <button class="btn btn-secondary user-card-btn" data-action="toggle-active" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" data-is-active="false" title="فعال کردن" aria-label="فعال کردن کاربر ${escapeHtml(user.username)}">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="6 3 20 12 6 21 6 3"/>
+                        </svg>
+                        فعال کن
+                    </button>
+                `}
                 ${user.is_online ? `
                     <button class="btn btn-secondary user-card-btn" data-action="disconnect" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" title="قطع اتصال" aria-label="قطع اتصال کاربر ${escapeHtml(user.username)}">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -629,6 +660,23 @@
             setTimeout(loadUsers, 2000);
         } catch (error) {
             showToast('خطا در قطع اتصال', 'error');
+        }
+    }
+
+    async function toggleUserActive(id, username, isActive) {
+        const action = isActive ? 'غیرفعال' : 'فعال';
+        if (!confirm(`آیا از ${action} کردن کاربر "${username}" مطمئن هستید؟`)) return;
+
+        try {
+            const data = await apiPost(`/api/users/${id}/toggle-active`);
+            if (data.vless_sync && !data.vless_sync.ok) {
+                showToast('وضعیت عوض شد ولی Xray همگام نشد: ' + (data.vless_sync.message || ''), 'error');
+            } else {
+                showToast(`کاربر ${username} ${action} شد`, 'success');
+            }
+            loadUsers();
+        } catch (error) {
+            showToast(error.message || 'خطا در تغییر وضعیت کاربر', 'error');
         }
     }
 
