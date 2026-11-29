@@ -57,6 +57,10 @@ ensure_ocserv_setting() {
 # Setup OCServ DNS Template Service.
 # NOTE: --conf-file must point at the per-group conf (not /dev/null) and no
 # servers may be hardcoded here, or per-group Category DNS never applies.
+# NOTE: the port is computed arithmetically ($((53000 + %i)), systemd expands
+# %i before the shell sees it) to match DNSMASQ_BASE_PORT + group.id in
+# firewall_service.py — string concatenation (--port=5300%i) gives 530010
+# for group id 10, which is > 65535 and dnsmasq fails to start.
 cat > /etc/systemd/system/ocserv-dns@.service << 'EOF'
 [Unit]
 Description=OCServ per-group DNS for Group %I
@@ -64,7 +68,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dnsmasq --no-daemon --no-resolv --port=5300%i --conf-file=/etc/ocserv/dns/group_%i.conf --addn-hosts=/etc/ocserv/dns/group_%i.hosts
+ExecStart=/bin/sh -c '/usr/sbin/dnsmasq --no-daemon --no-resolv --port=$((53000 + %i)) --conf-file=/etc/ocserv/dns/group_%i.conf --addn-hosts=/etc/ocserv/dns/group_%i.hosts'
 Restart=always
 
 [Install]
