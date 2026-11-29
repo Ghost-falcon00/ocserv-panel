@@ -43,7 +43,11 @@ def _subscription_url(request: Request, user: User) -> str | None:
 def _vless_payload(request: Request, user: User, sync: dict | None = None) -> dict:
     """پاسخ استاندارد وضعیت VLESS یک کاربر."""
     links = (
-        vless_service.build_all_links(user.vless_uuid)
+        vless_service.build_all_links(user.vless_uuid, user.username)
+        if user.vless_uuid else {}
+    )
+    vmess_links = (
+        vless_service.build_all_vmess_links(user.vless_uuid, user.username)
         if user.vless_uuid else {}
     )
     subscription_url = _subscription_url(request, user)
@@ -65,14 +69,22 @@ def _vless_payload(request: Request, user: User, sync: dict | None = None) -> di
         # برچسب‌ها و ترتیب خروجی‌ها از تک‌منبع حقیقت می‌آیند تا UI
         # چیزی را hardcode نکند.
         "labels": dict(vless_service.EGRESS_LABELS_FA),
+        "flags": dict(vless_service.EGRESS_FLAGS),
         "order": list(vless_service.EGRESS_ORDER),
         "configured": vless_service.is_configured(),
         "links": links,
+        # لینک‌های همراه اول (VMess از پشت CDN آروان) + QR آن‌ها.
+        "vmess_links": vmess_links,
+        "vmess_configured": vless_service.is_vmess_configured(),
         # QR data URLs ride along so POST responses (toggle/regenerate)
         # render the same section as GET without an extra round-trip.
         "qr": {
             egress: vless_service.make_qr_data_url(link)
             for egress, link in links.items()
+        },
+        "vmess_qr": {
+            egress: vless_service.make_qr_data_url(link)
+            for egress, link in vmess_links.items()
         },
     }
     if sync is not None:
@@ -192,7 +204,7 @@ async def get_user_vless_qr(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="کاربر VLESS ندارد"
         )
-    link = vless_service.build_vless_link(user.vless_uuid, egress)
+    link = vless_service.build_vless_link(user.vless_uuid, egress, user.username)
     if not link:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

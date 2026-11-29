@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-xray-sync — همگام‌سازی کاربران VLESS پنل با Xray (اجرا به‌عنوان root)
+xray-sync — همگام‌سازی کاربران VLESS و VMess (همراه اول) پنل با Xray (اجرا به‌عنوان root)
 
 این اسکریپت را پنل (به‌عنوان botdev) با sudo صدا می‌زند؛ خودش روی هاست
 به‌عنوان root اجرا می‌شود:
@@ -15,7 +15,9 @@ default was the hardcoded "/home/botdev/ocserv-panel".)
   1. خواندن (username, vless_uuid) کاربران دارای vless_enabled=1
      و is_active=1 از SQLite پنل (فقط خواندنی، با retry برای قفل دیتابیس).
   2. بارگذاری /usr/local/etc/xray/config.json و جایگزینی لیست clients
-     همه inbound های VLESS (بر اساس tag در vless_public.json) با همان کاربران.
+     همه inbound های VLESS (بر اساس tag در vless_public.json) و همه
+     inbound های VMess (بر اساس tag در vmess_public.json) با همان کاربران
+     — با فرمت client مخصوص هر پروتکل.
   3. نوشتن کانفیگ جدید در فایل موقت، تست با `xray -test`، و فقط بعد
      از تست موفق: بکاپ کانفیگ قبلی (نگه‌داشتن ۳ نسخه آخر) + جایگزینی
      اتمیک (tmp + rename) + `systemctl restart xray`.
@@ -45,9 +47,19 @@ from pathlib import Path
 # خروجی‌های VLESS از vless_public.json خوانده می‌شوند (تک‌منبع حقیقت)؛
 # هر خروجی یک tag دارد که inbound متناظر در کانفیگ Xray را مشخص می‌کند.
 # مقادیر خصوصی (کلید Reality) اینجا خوانده نمی‌شوند — فقط tag لازم است.
-def vless_public_path() -> Path:
+# خروجی‌های VMess (همراه اول) هم از vmess_public.json می‌آیند و همان
+# کاربران را با فرمت client مخصوص VMess می‌گیرند.
+def public_path(filename: str) -> Path:
     panel_path = os.environ.get("PANEL_PATH", str(PANEL_ROOT))
-    return Path(panel_path) / "panel" / "vless_public.json"
+    return Path(panel_path) / "panel" / filename
+
+
+def vless_public_path() -> Path:
+    return public_path("vless_public.json")
+
+
+def vmess_public_path() -> Path:
+    return public_path("vmess_public.json")
 
 
 def load_vless_tags() -> dict:
@@ -64,6 +76,23 @@ def load_vless_tags() -> dict:
             tags[tag] = egress
     if not tags:
         raise RuntimeError(f"no VLESS inbound tags in {path}")
+    return tags
+
+
+def load_vmess_tags() -> dict:
+    """{tag: egress} از vmess_public.json — تک‌منبع حقیقت خروجی‌های همراه اول."""
+    path = vmess_public_path()
+    if not path.exists():
+        raise FileNotFoundError(f"VMess public params not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    inbounds = data.get("inbounds") or {}
+    tags = {}
+    for egress, inbound in inbounds.items():
+        tag = (inbound or {}).get("tag")
+        if tag:
+            tags[tag] = egress
+    if not tags:
+        raise RuntimeError(f"no VMess inbound tags in {path}")
     return tags
 
 XRAY_CONFIG = Path("/usr/local/etc/xray/config.json")
@@ -148,6 +177,7 @@ def main() -> int:
     try:
         users = load_vless_users(panel_db_path())
         vless_tags = load_vless_tags()
+        vmess_tags = load_vmess_tags()
     except Exception as e:
         _error(str(e))
         return 1
@@ -168,6 +198,7 @@ def main() -> int:
         return 1
 
     found = []
+    found_vmess = []
     for inbound in inbounds:
         tag = inbound.get("tag")
         if tag in vless_tags:
@@ -182,10 +213,24 @@ def main() -> int:
                 for name, u in users
             ]
             found.append(tag)
+        elif tag in vmess_tags:
+            # VMess فرمت client خودش را دارد: id + alterId + email
+            # (نه flow). بقیه فیلدهای inbound (streamSettings و ...)
+            # دست نخورده می‌مانند.
+            settings = inbound.setdefault("settings", {})
+            settings["clients"] = [
+                {"id": u, "alterId": 0, "email": name}
+                for name, u in users
+            ]
+            found_vmess.append(tag)
 
     missing = [t for t in vless_tags if t not in found]
     if missing:
         _error("VLESS inbounds missing from config: " + ", ".join(missing))
+        return 1
+    missing_vmess = [t for t in vmess_tags if t not in found_vmess]
+    if missing_vmess:
+        _error("VMess inbounds missing from config: " + ", ".join(missing_vmess))
         return 1
 
     # نوشتن کانفیگ جدید در فایل موقت و تست آن، پیش از جایگزینی.
@@ -234,8 +279,9 @@ def main() -> int:
         return 1
 
     print(
-        f"xray-sync: OK — {len(users)} VLESS user(s) synced to "
-        f"{len(found)} inbound(s), xray restarted and active"
+        f"xray-sync: OK — {len(users)} user(s) synced to "
+        f"{len(found)} VLESS inbound(s) + {len(found_vmess)} VMess inbound(s), "
+        "xray restarted and active"
     )
     return 0
 

@@ -352,12 +352,20 @@ async def config_portal(request: Request, config_token: str):
         raise HTTPException(status_code=404, detail="لینک یافت نشد")
 
     links = (
-        vless_service.build_all_links(user.vless_uuid)
+        vless_service.build_all_links(user.vless_uuid, user.username)
         if user.vless_enabled and user.vless_uuid else {}
     )
     qr = {
         egress: vless_service.make_qr_data_url(link)
         for egress, link in links.items()
+    }
+    vmess_links = (
+        vless_service.build_all_vmess_links(user.vless_uuid, user.username)
+        if user.vless_enabled and user.vless_uuid else {}
+    )
+    vmess_qr = {
+        egress: vless_service.make_qr_data_url(link)
+        for egress, link in vmess_links.items()
     }
     subscription_url = str(request.base_url).rstrip("/") + f"/sub/{user.config_token}"
     return templates.TemplateResponse("portal.html", {
@@ -366,6 +374,10 @@ async def config_portal(request: Request, config_token: str):
         "configured": vless_service.is_configured(),
         "links": links,
         "qr": qr,
+        "vmess_links": vmess_links,
+        "vmess_qr": vmess_qr,
+        "vmess_configured": vless_service.is_vmess_configured(),
+        "flags": vless_service.EGRESS_FLAGS,
         "labels": vless_service.EGRESS_LABELS_FA,
         "descs": vless_service.EGRESS_DESCS_FA,
         "order": vless_service.EGRESS_ORDER,
@@ -380,8 +392,9 @@ async def config_subscription(request: Request, config_token: str):
     """
     لینک سابسکریپشن عمومی کاربر — بدون لاگین، فقط با توکن غیرقابل حدس.
 
-    بدنه: همه لینک‌های VLESS کاربر، هر کدام در یک خط، به‌صورت base64
-    (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray).
+    بدنه: همه لینک‌های کاربر، هر کدام در یک خط، به‌صورت base64
+    (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray) — اول ۸ لینک عادی
+    VLESS، بعد ۸ لینک همراه اول (VMess از پشت CDN آروان).
     هدر Subscription-Userinfo حجم مصرف‌شده (آپلود/دانلود)، سقف حجم و
     تاریخ انقضا را می‌دهد تا کلاینت نمایشش دهد.
 
@@ -408,7 +421,7 @@ async def config_subscription(request: Request, config_token: str):
             content="",
             headers={"Subscription-Userinfo": userinfo},
         )
-    body = vless_service.build_subscription(user.vless_uuid)
+    body = vless_service.build_subscription(user.vless_uuid, user.username)
     return PlainTextResponse(
         content=body or "",
         headers={"Subscription-Userinfo": userinfo},

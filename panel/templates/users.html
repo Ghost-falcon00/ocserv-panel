@@ -699,6 +699,7 @@
 
     // ========== VLESS ==========
     const VLESS_EGRESS_LABELS = { direct: 'مستقیم', warp: 'وارپ', ca: 'کانادا', jp: 'ژاپن', mx: 'مکزیک', nl: 'هلند', us: 'آمریکا', sg: 'سنگاپور' };
+    const VLESS_EGRESS_FLAGS = { direct: '🇫🇷', warp: '☁️', ca: '🇨🇦', jp: '🇯🇵', mx: '🇲🇽', nl: '🇳🇱', us: '🇺🇸', sg: '🇸🇬' };
     const VLESS_EGRESS_ORDER = ['direct', 'warp', 'ca', 'jp', 'mx', 'nl', 'us', 'sg'];
 
     function copyTextToClipboard(text, message) {
@@ -776,19 +777,22 @@
         }
 
         const labels = data.labels || VLESS_EGRESS_LABELS;
+        const flags = data.flags || VLESS_EGRESS_FLAGS;
         const order = data.order || VLESS_EGRESS_ORDER;
         const links = data.links || {};
         const qr = data.qr || {};
-        if (Object.keys(links).length === 0) {
+        const vmessLinks = data.vmess_links || {};
+        const vmessQr = data.vmess_qr || {};
+        if (Object.keys(links).length === 0 && Object.keys(vmessLinks).length === 0) {
             linksBox.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">لینکی ساخته نشد.</p>';
             return;
         }
-        linksBox.innerHTML = order
+        const vlessRows = order
             .filter(e => links[e])
             .map(e => `
             <div class="vless-link-row">
                 <div class="vless-link-head">
-                    <span class="vless-egress">VLESS — ${escapeHtml(labels[e] || e)}</span>
+                    <span class="vless-egress">${escapeHtml(flags[e] || '')} عادی — ${escapeHtml(labels[e] || e)}</span>
                     ${qr[e] ? `<img class="vless-qr" src="${escapeHtml(qr[e])}" alt="QR ${escapeHtml(labels[e] || e)}">` : ''}
                 </div>
                 <div class="input-with-unit">
@@ -796,6 +800,22 @@
                     <button type="button" class="btn btn-secondary vless-copy-btn">کپی</button>
                 </div>
             </div>`).join('');
+        const vmessRows = order
+            .filter(e => vmessLinks[e])
+            .map(e => `
+            <div class="vless-link-row">
+                <div class="vless-link-head">
+                    <span class="vless-egress">${escapeHtml(flags[e] || '')} همراه اول (آروان) — ${escapeHtml(labels[e] || e)}</span>
+                    ${vmessQr[e] ? `<img class="vless-qr" src="${escapeHtml(vmessQr[e])}" alt="QR همراه اول ${escapeHtml(labels[e] || e)}">` : ''}
+                </div>
+                <div class="input-with-unit">
+                    <input type="text" readonly dir="ltr" value="${escapeHtml(vmessLinks[e])}">
+                    <button type="button" class="btn btn-secondary vless-copy-btn">کپی</button>
+                </div>
+            </div>`).join('');
+        linksBox.innerHTML = vlessRows + (vmessRows
+            ? '<p class="text-muted" style="font-size:0.85rem;margin:10px 0 4px;">همراه اول (آروان) — از پشت CDN آروان؛ اگر نسخه عادی وصل نشد، این را بدهید.</p>' + vmessRows
+            : '');
 
         // Bind copy buttons to their sibling input (no link in the DOM attributes).
         linksBox.querySelectorAll('.vless-copy-btn').forEach(btn => {

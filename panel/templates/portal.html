@@ -197,9 +197,9 @@
         <div class="portal-note">
             این لینک مخصوص شماست؛ آن را با کسی به اشتراک نگذارید.
             برای اتصال، لینک را در v2rayNG (اندروید) یا کلاینت‌های VLESS وارد کنید،
-            یا QR را اسکن کنید. آدرس اتصال روی
-            <code>gw.darbedarbot.ir</code>
-            می‌ماند؛ این صفحه فقط برای دانلود کانفیگ است.
+            یا QR را اسکن کنید. هر کشور دو نسخه دارد: <b>عادی</b> و
+            <b>همراه اول</b> — اگر اینترنت‌تان همراه اول است و نسخه عادی وصل
+            نمی‌شود، نسخه همراه اول را امتحان کنید.
         </div>
 
         {% if quota %}
@@ -230,8 +230,8 @@
             <h2>لینک سابسکریپشن</h2>
             <div class="egress-desc">
                 یک لینک برای همه کشورها — در v2rayNG یا کلاینت‌های VLESS به‌عنوان
-                سابسکریپشن اضافه کنید تا همه کانفیگ‌ها یکجا بیایند و حجم و زمان
-                باقی‌مانده را هم نشان دهد.
+                سابسکریپشن اضافه کنید تا همه کانفیگ‌ها یکجا بیایند (۸ عادی + ۸
+                همراه اول) و حجم و زمان باقی‌مانده را هم نشان دهد.
             </div>
             <div class="qr-wrap">
                 <img src="{{ subscription_qr }}" alt="QR کد سابسکریپشن">
@@ -244,7 +244,7 @@
         {% for egress in order %}
         {% if egress in links %}
         <div class="egress-card">
-            <h2>VLESS — {{ labels[egress] }}</h2>
+            <h2>{{ flags[egress] }} عادی — {{ labels[egress] }}</h2>
             <div class="egress-desc">{{ descs[egress] }}</div>
             <div class="qr-wrap">
                 <img src="{{ qr[egress] }}" alt="QR کد {{ labels[egress] }}">
@@ -252,6 +252,19 @@
             <div class="link-box">
                 <input type="text" readonly value="{{ links[egress] }}" id="link-{{ egress }}" aria-label="لینک {{ labels[egress] }}">
                 <button class="copy-btn" type="button" data-copy-target="link-{{ egress }}">کپی</button>
+            </div>
+        </div>
+        {% endif %}
+        {% if egress in vmess_links %}
+        <div class="egress-card">
+            <h2>{{ flags[egress] }} همراه اول (آروان) — {{ labels[egress] }}</h2>
+            <div class="egress-desc">از پشت CDN آروان می‌آید؛ مخصوص همراه اول — اگر نسخه عادی وصل نشد، این را امتحان کنید.</div>
+            <div class="qr-wrap">
+                <img src="{{ vmess_qr[egress] }}" alt="QR کد همراه اول {{ labels[egress] }}">
+            </div>
+            <div class="link-box">
+                <input type="text" readonly value="{{ vmess_links[egress] }}" id="link-mci-{{ egress }}" aria-label="لینک همراه اول {{ labels[egress] }}">
+                <button class="copy-btn" type="button" data-copy-target="link-mci-{{ egress }}">کپی</button>
             </div>
         </div>
         {% endif %}

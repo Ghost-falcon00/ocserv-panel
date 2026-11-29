@@ -24,18 +24,20 @@ from services._common import run_sudo_shim
 
 logger = logging.getLogger(__name__)
 
-# نام‌های نمایشی در لینک vless:// (هر خروجی یک نام جدا دارد)
-# «ca» همان خروجی قبلی Proton است (کانادا) که برای یکدستی با اسم کشورها
-# تغییر نام داده شد؛ «direct» و «warp» نوع خروجی‌اند، نه کشور، و همان مانده‌اند.
-EGRESS_NAMES = {
-    "direct": "GHOST-VLESS-DIRECT",
-    "warp": "GHOST-VLESS-WARP",
-    "ca": "GHOST-VLESS-CA",
-    "jp": "GHOST-VLESS-JP",
-    "mx": "GHOST-VLESS-MX",
-    "nl": "GHOST-VLESS-NL",
-    "us": "GHOST-VLESS-US",
-    "sg": "GHOST-VLESS-SG",
+# پرچم هر خروجی برای نام کانفیگ — به‌جای اسم کشور، پرچم می‌آید.
+# «direct» و «warp» کشور نیستند: direct سرور فرانسه است (🇫🇷) و warp
+# خروجی Cloudflare است (☁️). نام کانفیگ کوتاه است: «{پرچم} {نام کاربر}»
+# برای عادی و «{پرچم} {نام کاربر} MCI» برای همراه اول؛ نام برند پنل
+# در نام کانفیگ‌ها نیست — نام صاحب اشتراک می‌آید.
+EGRESS_FLAGS = {
+    "direct": "🇫🇷",
+    "warp": "☁️",
+    "ca": "🇨🇦",
+    "jp": "🇯🇵",
+    "mx": "🇲🇽",
+    "nl": "🇳🇱",
+    "us": "🇺🇸",
+    "sg": "🇸🇬",
 }
 
 # برچسب فارسی هر خروجی برای UI
@@ -75,7 +77,21 @@ XRAY_SYNC_TIMEOUT_SECONDS = 30
 # اگر نباشد، VLESS «پیکربندی نشده» تلقی می‌شود و UI همان را نشان می‌دهد.
 VLESS_PUBLIC_PATH = Path(__file__).parent.parent / "vless_public.json"
 
+# فایل مقادیر عمومی VMess (همراه اول / آروان) — روی هاست توسط ادمین
+# ساخته می‌شود. اگر نباشد، VMess «پیکربندی نشده» تلقی می‌شود.
+VMESS_PUBLIC_PATH = Path(__file__).parent.parent / "vmess_public.json"
+
 _params_cache: Optional[dict] = None
+_vmess_params_cache: Optional[dict] = None
+
+
+def config_name(egress: str, username: str = "", mci: bool = False) -> str:
+    """نام نمایشی کوتاه کانفیگ: «{پرچم} {نام کاربر}» (+ « MCI» برای همراه اول)."""
+    flag = EGRESS_FLAGS.get(egress, "")
+    name = f"{flag} {username}".strip() if username else flag
+    if mci:
+        name = f"{name} MCI".strip()
+    return name or egress
 
 
 def generate_uuid() -> str:
@@ -129,7 +145,47 @@ def egress_tags() -> dict:
     return tags
 
 
-def build_vless_link(user_uuid: str, egress: str) -> Optional[str]:
+def load_vmess_params(force_reload: bool = False) -> Optional[dict]:
+    """
+    خواندن مقادیر عمومی VMess (همراه اول / آروان) از vmess_public.json.
+    اگر فایل نباشد یا ناقص باشد، None برمی‌گرداند (VMess پیکربندی نشده).
+    """
+    global _vmess_params_cache
+    if _vmess_params_cache is not None and not force_reload:
+        return _vmess_params_cache
+    try:
+        if not VMESS_PUBLIC_PATH.exists():
+            return None
+        data = json.loads(VMESS_PUBLIC_PATH.read_text(encoding="utf-8"))
+        inbounds = data.get("inbounds") or {}
+        if not data.get("domain") or not inbounds:
+            return None
+        _vmess_params_cache = data
+        return data
+    except Exception as e:
+        logger.error(f"Failed to load VMess public params: {e}")
+        return None
+
+
+def is_vmess_configured() -> bool:
+    """آیا مقادیر عمومی VMess (همراه اول) موجود است؟"""
+    return load_vmess_params() is not None
+
+
+def vmess_egress_tags() -> dict:
+    """tag هر خروجی VMess در Xray (از vmess_public.json)؛ خالی اگر پیکربندی نشده باشد."""
+    params = load_vmess_params()
+    if params is None:
+        return {}
+    tags = {}
+    for egress, inbound in (params.get("inbounds") or {}).items():
+        tag = (inbound or {}).get("tag")
+        if tag:
+            tags[egress] = tag
+    return tags
+
+
+def build_vless_link(user_uuid: str, egress: str, username: str = "") -> Optional[str]:
     """ساخت لینک vless:// برای یک کاربر و یک خروجی مشخص."""
     params = load_public_params()
     if params is None:
@@ -137,7 +193,7 @@ def build_vless_link(user_uuid: str, egress: str) -> Optional[str]:
     inbound = (params.get("inbounds") or {}).get(egress)
     if not inbound or not inbound.get("publicKey"):
         return None
-    name = EGRESS_NAMES.get(egress, f"GHOST-VLESS-{egress.upper()}")
+    name = config_name(egress, username)
     query = {
         "encryption": "none",
         "flow": params.get("flow", "xtls-rprx-vision"),
@@ -155,26 +211,79 @@ def build_vless_link(user_uuid: str, egress: str) -> Optional[str]:
     )
 
 
-def build_all_links(user_uuid: str) -> dict:
+def build_all_links(user_uuid: str, username: str = "") -> dict:
     """همه لینک‌های خروجی برای یک کاربر (فقط خروجی‌های پیکربندی‌شده، به ترتیب EGRESS_ORDER)."""
     links = {}
     for egress in EGRESS_ORDER:
-        link = build_vless_link(user_uuid, egress)
+        link = build_vless_link(user_uuid, egress, username)
         if link:
             links[egress] = link
     return links
 
 
-def build_subscription(user_uuid: str) -> Optional[str]:
+def build_vmess_link(user_uuid: str, egress: str, username: str = "") -> Optional[str]:
     """
-    بدنه لینک سابسکریپشن: همه لینک‌های خروجی، هر کدام در یک خط،
-    به‌صورت base64 (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray).
-    اگر لینکی ساخته نشد، None برمی‌گردد.
+    ساخت لینک vmess:// (همراه اول / آروان) برای یک کاربر و یک خروجی مشخص.
+
+    VMess روی WebSocket از پشت CDN آروان می‌آید (دامنه assets، پورت ۴۴۳،
+    TLS)؛ UUID همان vless_uuid کاربر است — ستون تازه‌ای لازم نیست.
     """
-    links = build_all_links(user_uuid)
-    if not links:
+    params = load_vmess_params()
+    if params is None:
         return None
-    body = "\n".join(links[egress] for egress in EGRESS_ORDER if egress in links) + "\n"
+    inbound = (params.get("inbounds") or {}).get(egress)
+    if not inbound or not inbound.get("path"):
+        return None
+    name = config_name(egress, username, mci=True)
+    domain = params["domain"]
+    payload = {
+        "v": "2",
+        "ps": name,
+        "add": domain,
+        "port": str(params.get("port", 443)),
+        "id": user_uuid,
+        "aid": "0",
+        "scy": "auto",
+        "net": "ws",
+        "type": "none",
+        "host": domain,
+        "path": inbound["path"],
+        "tls": "tls",
+        "sni": domain,
+    }
+    encoded = base64.b64encode(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    return f"vmess://{encoded}"
+
+
+def build_all_vmess_links(user_uuid: str, username: str = "") -> dict:
+    """همه لینک‌های VMess (همراه اول) برای یک کاربر، به ترتیب EGRESS_ORDER."""
+    links = {}
+    for egress in EGRESS_ORDER:
+        link = build_vmess_link(user_uuid, egress, username)
+        if link:
+            links[egress] = link
+    return links
+
+
+def build_subscription(user_uuid: str, username: str = "") -> Optional[str]:
+    """
+    بدنه لینک سابسکریپشن: همه لینک‌های کاربر، هر کدام در یک خط،
+    به‌صورت base64 (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray).
+    اول ۸ لینک عادی VLESS، بعد ۸ لینک همراه اول (VMess) — هر دو به
+    ترتیب EGRESS_ORDER. اگر لینکی ساخته نشد، None برمی‌گردد.
+    """
+    vless_links = build_all_links(user_uuid, username)
+    vmess_links = build_all_vmess_links(user_uuid, username)
+    lines = [
+        vless_links[egress] for egress in EGRESS_ORDER if egress in vless_links
+    ] + [
+        vmess_links[egress] for egress in EGRESS_ORDER if egress in vmess_links
+    ]
+    if not lines:
+        return None
+    body = "\n".join(lines) + "\n"
     return base64.b64encode(body.encode("utf-8")).decode("ascii")
 
 
