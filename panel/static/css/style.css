@@ -132,9 +132,6 @@ body {
     line-height: 1.6;
     min-height: 100vh;
     direction: rtl;
-    /* Safety net: never let a wide child force horizontal page scroll
-       on a phone; the offending element itself is fixed, not hidden. */
-    overflow-x: hidden;
 }
 
 a {
@@ -312,6 +309,9 @@ a:hover {
 /* ========== Main Content ========== */
 .main-content {
     flex: 1;
+    /* min-width:0 — a wide child (table/chart) must not force the whole
+       page wider than the phone screen; the child scrolls instead. */
+    min-width: 0;
     margin-right: var(--sidebar-width);
     min-height: 100vh;
     transition: margin var(--transition-normal);
@@ -398,6 +398,7 @@ a:hover {
 
 .content-wrapper {
     padding: 24px;
+    min-width: 0;
 }
 
 /* ========== Cards ========== */
@@ -406,6 +407,7 @@ a:hover {
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     overflow: hidden;
+    min-width: 0;
 }
 
 .card-header {
@@ -423,6 +425,7 @@ a:hover {
 
 .card-body {
     padding: 20px;
+    min-width: 0;
 }
 
 /* ========== Stats Grid ========== */
@@ -521,6 +524,14 @@ a:hover {
 /* ========== Tables ========== */
 .table-container {
     overflow-x: auto;
+    min-width: 0;
+}
+
+/* Grid blowout fix: a wide child inside a grid/flex item must not force
+   the whole page wider than the phone screen. */
+.stats-grid > *,
+.dashboard-grid > * {
+    min-width: 0;
 }
 
 .data-table {
@@ -1829,6 +1840,19 @@ textarea:focus {
 
     .sidebar.active {
         transform: translateX(0);
+        /* Explicit width: .collapsed (70px) outranks the media-query width,
+           so a stuck collapsed state used to open the sidebar as a sliver.
+           An open sidebar is always full width on mobile. */
+        width: min(300px, 85vw);
+    }
+
+    /* A stuck desktop state must not shrink/offset the mobile layout. */
+    .sidebar.collapsed {
+        width: min(280px, 85vw);
+    }
+
+    .main-content.expanded {
+        margin-right: 0;
     }
 
     .sidebar-overlay.visible {
