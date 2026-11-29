@@ -237,19 +237,28 @@ class DomainScanner:
 
     @classmethod
     async def sync_group_ipset(cls, group_id: int, ips: Set[str]):
-        """Creates/Updates the Linux IPSet with the scanned IPs (Expanded to Subnets)"""
+        """Creates/Updates the Linux IPSet with the scanned IPs (Expanded to Subnets)
+
+        The new set is built under a temporary name and swapped into
+        place atomically (``ipset swap``), so the live set is never
+        flushed first: the old flush-then-refill cycle left the
+        group's blocked IPs unblocked between the flush and the last
+        add, and the background loop reran that cycle every 10 s.
+        """
         # We use a new name to avoid conflict with old hash:ip sets
         set_name = f"ocserv_g_{group_id}_net"
+        tmp_name = f"{set_name}_tmp"
 
-        # 1. Ensure IPSet exists with hash:net
-        cls._ipset("create", set_name, "hash:net", "-exist")
-        cls._ipset("create", f"{set_name}_v6", "hash:net", "family", "inet6", "-exist")
+        # 1. Build the replacement sets under temporary names. Any
+        # stale temp set from an interrupted run is destroyed first
+        # (failures are silenced by _ipset, as before).
+        cls._ipset("destroy", tmp_name)
+        cls._ipset("destroy", f"{tmp_name}_v6")
+        cls._ipset("create", tmp_name, "hash:net")
+        cls._ipset("create", f"{tmp_name}_v6", "hash:net", "family", "inet6")
 
-        # 2. Flush old IPs to ensure removed domains are instantly unblocked
-        cls._ipset("flush", set_name)
-        cls._ipset("flush", f"{set_name}_v6")
-
-        # 3. Add IPs as subnets
+        # 2. Add IPs as subnets to the temp sets (the live sets keep
+        # serving the old content meanwhile)
         for ip in ips:
             try:
                 # Direct Static Subnet injection (from Telegram etc)
@@ -257,22 +266,34 @@ class DomainScanner:
                     raw_subnet = ip.split(":", 1)[1]
                     if ":" in raw_subnet:  # IPv6 static
                         logger.info(f"DomainScanner: [Banning] Adding STATIC IPv6 Subnet: {raw_subnet}")
-                        cls._ipset("add", f"{set_name}_v6", raw_subnet, "-exist")
+                        cls._ipset("add", f"{tmp_name}_v6", raw_subnet, "-exist")
                     else:  # IPv4 static
                         logger.info(f"DomainScanner: [Banning] Adding STATIC IPv4 Subnet: {raw_subnet}")
-                        cls._ipset("add", set_name, raw_subnet, "-exist")
+                        cls._ipset("add", tmp_name, raw_subnet, "-exist")
                     continue
 
                 if ":" in ip:
                     # IPv6: Expand dynamically scanned IP to /64 subnet
                     net = ipaddress.ip_network(f"{ip}/{IPV6_EXPAND_PREFIX}", strict=False)
-                    cls._ipset_add(f"{set_name}_v6", str(net), "IPv6 Subnet")
+                    cls._ipset_add(f"{tmp_name}_v6", str(net), "IPv6 Subnet")
                 else:
                     # IPv4: Expand to /24 subnet (blocks 256 localized servers at once properly mapping base net)
                     net = ipaddress.ip_network(f"{ip}/{IPV4_EXPAND_PREFIX}", strict=False)
-                    cls._ipset_add(set_name, str(net), "IPv4 Subnet")
+                    cls._ipset_add(tmp_name, str(net), "IPv4 Subnet")
             except Exception as e:
                 logger.error(f"DomainScanner: Error formatting subnet for {ip} - {e}")
+
+        # 3. Atomically swap the fresh sets into place, then destroy
+        # the old sets (which now carry the temp names). The live sets
+        # must exist for the swap, so create them if this is the first
+        # run. If the swap fails, the live sets are untouched and the
+        # temp sets are cleaned up on the next run.
+        cls._ipset("create", set_name, "hash:net", "-exist")
+        cls._ipset("create", f"{set_name}_v6", "hash:net", "family", "inet6", "-exist")
+        cls._ipset("swap", set_name, tmp_name)
+        cls._ipset("swap", f"{set_name}_v6", f"{tmp_name}_v6")
+        cls._ipset("destroy", tmp_name)
+        cls._ipset("destroy", f"{tmp_name}_v6")
 
     @classmethod
     async def start_background_loop(cls, interval_seconds: int = 10):
