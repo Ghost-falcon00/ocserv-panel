@@ -22,9 +22,15 @@ def _ensure_secret_key() -> str:
     اینطوری بعد از restart، توکن‌های قبلی معتبر می‌مونن.
     """
     env_path = BASE_DIR / ".env"
-    
+
     # Check if .env already has SECRET_KEY
     if env_path.exists():
+        # .env holds secrets: make sure only the owner can read it.
+        # Failure to tighten permissions must not break normal startup.
+        try:
+            os.chmod(env_path, 0o600)
+        except Exception:
+            pass
         try:
             content = env_path.read_text(encoding="utf-8")
             for line in content.splitlines():
@@ -42,6 +48,11 @@ def _ensure_secret_key() -> str:
         os.makedirs(env_path.parent, exist_ok=True)
         with open(env_path, "a", encoding="utf-8") as f:
             f.write(f"\nSECRET_KEY={key}\n")
+        # Restrict the newly written .env to the owner only.
+        try:
+            os.chmod(env_path, 0o600)
+        except Exception:
+            pass
     except Exception:
         pass  # In worst case, will generate a new key next restart
     
