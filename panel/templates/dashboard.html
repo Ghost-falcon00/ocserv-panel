@@ -479,13 +479,18 @@
         if (!confirm(`آیا از قطع اتصال ${username} مطمئن هستید؟`)) return;
 
         try {
-            // Find user ID first
-            const users = await apiGet(`/api/users?search=${username}`);
-            if (users.users.length > 0) {
-                await apiPost(`/api/users/${users.users[0].id}/disconnect`);
-                showToast(`اتصال ${username} قطع شد`, 'success');
-                loadOnlineUsers();
+            // Find user ID first. The search API does a substring match,
+            // so never trust users[0]: disconnecting "ali" must not
+            // disconnect "alice" — only an exact username match counts.
+            const users = await apiGet(`/api/users?search=${encodeURIComponent(username)}`);
+            const user = (users.users || []).find(u => u.username === username);
+            if (!user) {
+                showToast(`کاربر ${username} یافت نشد`, 'error');
+                return;
             }
+            await apiPost(`/api/users/${user.id}/disconnect`);
+            showToast(`اتصال ${username} قطع شد`, 'success');
+            loadOnlineUsers();
         } catch (error) {
             showToast('خطا در قطع اتصال', 'error');
         }
