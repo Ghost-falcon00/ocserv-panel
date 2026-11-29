@@ -93,15 +93,27 @@ async def _active_users(db: AsyncSession) -> List[User]:
     return result.scalars().all()
 
 
-def _days_to_expiry(user: User, now: datetime) -> Optional[int]:
+def _seconds_to_expiry(user: User, now: datetime) -> Optional[float]:
+    """Seconds until expiry; negative once expired. Uses the full
+    timedelta, not truncated ``.days``, so a user with hours left is
+    not treated as already expired."""
     if not user.expire_date:
         return None
-    return (user.expire_date - now).days
+    return (user.expire_date - now).total_seconds()
+
+
+def _days_to_expiry(user: User, now: datetime) -> Optional[int]:
+    seconds = _seconds_to_expiry(user, now)
+    if seconds is None:
+        return None
+    if seconds < 0:
+        return -1
+    return int(seconds // 86400)
 
 
 def _is_near_expiry(user: User, now: datetime) -> bool:
-    days_left = _days_to_expiry(user, now)
-    return days_left is not None and 0 < days_left <= NEAR_EXPIRY_DAYS
+    seconds = _seconds_to_expiry(user, now)
+    return seconds is not None and 0 <= seconds <= NEAR_EXPIRY_DAYS * 86400
 
 
 def _is_near_quota(user: User) -> bool:
@@ -456,15 +468,15 @@ async def get_alerts(
         # Expiry warning
         days_left = _days_to_expiry(user, now)
         if days_left is not None:
-            if 0 < days_left <= NEAR_EXPIRY_DAYS:
+            if _is_near_expiry(user, now):
                 alerts.append({
                     "type": "expiry",
                     "severity": _expiry_severity(days_left),
                     "username": user.username,
-                    "message": f"{days_left} روز تا انقضا",
+                    "message": "امروز منقضی می‌شود" if days_left == 0 else f"{days_left} روز تا انقضا",
                     "days_left": days_left
                 })
-            elif days_left <= 0:
+            elif days_left < 0:
                 alerts.append({
                     "type": "expiry",
                     "severity": "critical",
