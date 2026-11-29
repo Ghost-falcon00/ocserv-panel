@@ -266,12 +266,23 @@ async def remove_route(
 ):
     """حذف یک روت"""
     network = network.strip()
+    # Match the FULL route (network + netmask): the caller passes the
+    # route exactly as listed, e.g. "192.168.1.0/24" or
+    # "192.168.1.0/255.255.255.0" — those two entries share a network
+    # but are different routes and must not both be deleted. A bare
+    # network with no mask only matches a bare entry. parse_route is
+    # the same parser read_current_routes uses, so the comparison is
+    # against the stored form.
+    target = parse_route(network, route_type)
     current = await read_current_routes()
 
+    def _is_target(r: dict) -> bool:
+        return r["network"] == target["network"] and r["netmask"] == target["netmask"]
+
     if route_type == "route":
-        current["routes"] = [r for r in current["routes"] if r["network"] != network]
+        current["routes"] = [r for r in current["routes"] if not _is_target(r)]
     else:
-        current["no_routes"] = [r for r in current["no_routes"] if r["network"] != network]
+        current["no_routes"] = [r for r in current["no_routes"] if not _is_target(r)]
 
     await update_config_routes(current["routes"], current["no_routes"])
 
