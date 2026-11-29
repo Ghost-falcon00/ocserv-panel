@@ -307,11 +307,19 @@ class QuotaService:
                         user.is_active = False
                         logger.info(f"User {user.username} account expired")
 
-                    # Disconnect if needed
-                    if should_disconnect and user.is_online:
-                        await ocserv_service.disconnect_user(user.username)
+                    # Disconnect (if online) and lock in ocserv either
+                    # way: an offline user whose account expired or ran
+                    # out of traffic must be locked in ocpasswd too —
+                    # on_connect.py never checks is_active/is_expired,
+                    # so without the lock they would reconnect normally
+                    # the next time they try.
+                    if should_disconnect:
+                        if user.is_online:
+                            await ocserv_service.disconnect_user(user.username)
+                            logger.info(f"Disconnected and locked user {user.username}: {reason}")
+                        else:
+                            logger.info(f"Locked offline user {user.username}: {reason}")
                         await ocserv_service.lock_user(user.username)
-                        logger.info(f"Disconnected and locked user {user.username}: {reason}")
 
                 await session.commit()
 
