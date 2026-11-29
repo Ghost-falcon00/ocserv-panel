@@ -136,8 +136,10 @@ class DomainScanner:
         has_new_harvest = False
 
         for root_domain in group.blocked_domains or []:
-            # Clean the domain
-            clean_domain = root_domain.strip().replace("www.", "")
+            # Clean the domain. Only a leading "www." is stripped:
+            # str.replace("www.", "") also mangled domains like
+            # "mywww.site.com" -> "mysite.com".
+            clean_domain = root_domain.strip().removeprefix("www.")
             if not clean_domain:
                 continue
 

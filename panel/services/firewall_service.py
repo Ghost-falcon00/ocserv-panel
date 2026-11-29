@@ -100,8 +100,12 @@ def _iptables_drop_with_log(vpn_ip: str, log_prefix: str, *match_args: str) -> N
 
 
 def _strip_www(domain: str) -> str:
-    """``www.example.com`` -> ``example.com`` (used in several places)."""
-    return domain.replace("www.", "")
+    """``www.example.com`` -> ``example.com`` (used in several places).
+
+    Only a leading ``www.`` is stripped: the old ``str.replace``
+    also mangled domains like ``mywww.site.com`` -> ``mysite.com``.
+    """
+    return domain.removeprefix("www.")
 
 
 def _dpi_keyword(domain: str) -> str:
@@ -211,11 +215,20 @@ class FirewallService:
         # 0.0.0.0 it instantly detects blocking and activates bypass;
         # if it gets the true IP, DNSMasq silently harvests that IP
         # into the IPTables IPSet to drop the connection.
+        # An explicit block covers both its own spelling and its
+        # www-stripped form: the loop above adds both to `domains`,
+        # so the filter must exclude both, or the stripped form of an
+        # explicit ``www.example.com`` leaks into the hosts file as
+        # ``0.0.0.0 example.com`` — the exact outcome transparent
+        # harvesting exists to avoid.
+        explicit_set = set(explicit_blocks)
+        explicit_bases = {_strip_www(d) for d in explicit_blocks}
         hosts_file.write_text(
             "".join(
                 f"0.0.0.0 {domain}\n"
                 for domain in sorted(domains)
-                if domain not in explicit_blocks
+                if domain not in explicit_set
+                and _strip_www(domain) not in explicit_bases
             ),
             encoding="utf-8",
         )
