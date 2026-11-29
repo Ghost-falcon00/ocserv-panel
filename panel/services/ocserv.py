@@ -119,9 +119,13 @@ class OCServService:
         return ok
 
     async def update_password(self, username: str, new_password: str) -> bool:
-        """تغییر رمز عبور کاربر"""
-        # ابتدا حذف و سپس اضافه کردن مجدد
-        await self.delete_user(username)
+        """تغییر رمز عبور کاربر
+
+        ocpasswd updates an existing entry in place, so changing a
+        password is the same command as adding the user — no delete
+        first. (The old delete-then-add stranded the user with no
+        ocserv account at all when the re-add failed.)
+        """
         return await self.add_user(username, new_password)
 
     async def lock_user(self, username: str) -> bool:
