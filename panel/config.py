@@ -1,6 +1,6 @@
 """
-OCServ Panel Configuration
-تنظیمات پنل مدیریت OCServ
+Ghost Panel Configuration
+تنظیمات پنل مدیریت VPN
 
 Single source of truth for every path the panel uses — and for the
 OCServ protocol ports. No other panel module may hardcode a filesystem
@@ -85,7 +85,7 @@ def _ensure_secret_key() -> str:
 
 class Settings(BaseSettings):
     # Application
-    APP_NAME: str = "OCServ Panel"
+    APP_NAME: str = "Ghost Panel"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
 
