@@ -132,8 +132,8 @@ get_user_input() {
     while [[ -z "$ADMIN_PASS" ]]; do
         read -sp "$(echo -e ${YELLOW}Enter panel admin password: ${NC})" ADMIN_PASS
         echo ""
-        if [[ ${#ADMIN_PASS} -lt 6 ]]; then
-            log_error "Password must be at least 6 characters"
+        if [[ ${#ADMIN_PASS} -lt 12 ]]; then
+            log_error "Password must be at least 12 characters"
             ADMIN_PASS=""
         fi
     done
@@ -463,11 +463,34 @@ EOF
     log_success "OCServ configured with Iran-optimized settings"
 }
 
+backup_panel_data() {
+    # Back up the existing database and .env (if any) before wiping PANEL_DIR.
+    # Keeps only the 3 most recent backups; older ones are deleted.
+    local db_file="$PANEL_DIR/panel/data/panel.db"
+    local env_file="$PANEL_DIR/panel/.env"
+
+    if [[ ! -f "$db_file" && ! -f "$env_file" ]]; then
+        return 0
+    fi
+
+    local backup_dir="/root/ocserv-panel-backup-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup_dir"
+    [[ -f "$db_file" ]] && cp -p "$db_file" "$backup_dir/panel.db"
+    [[ -f "$env_file" ]] && cp -p "$env_file" "$backup_dir/.env"
+    chmod 700 "$backup_dir"
+    chmod 600 "$backup_dir"/* 2>/dev/null || true
+    log_success "Existing panel data backed up to $backup_dir"
+
+    # Keep only the 3 most recent backups
+    ls -dt /root/ocserv-panel-backup-*/ 2>/dev/null | tail -n +4 | xargs -r rm -rf
+}
+
 setup_panel() {
     log_info "Installing OCServ Panel..."
     
-    # Clean existing installation if exists
+    # Clean existing installation if exists (back up data first)
     if [[ -d "$PANEL_DIR" ]]; then
+        backup_panel_data
         rm -rf $PANEL_DIR
     fi
     
@@ -494,6 +517,7 @@ PANEL_PATH=${PANEL_PATH}
 ADMIN_USER=${ADMIN_USER}
 DOMAIN=${DOMAIN}
 EOF
+    chmod 600 panel/.env
     
     # Create data directory
     mkdir -p panel/data
@@ -515,9 +539,14 @@ create_admin_user() {
     cd $PANEL_DIR
     source venv/bin/activate
     
-    # Create Python script to add admin
-    python3 << EOF
+    # Create Python script to add admin.
+    # Credentials are passed via the environment (not interpolated into the
+    # Python source) so special characters in the password cannot break out
+    # of the string literal or inject code. The quoted heredoc ('EOF')
+    # additionally prevents any shell expansion inside the script.
+    ADMIN_USER="$ADMIN_USER" ADMIN_PASS="$ADMIN_PASS" python3 << 'EOF'
 import asyncio
+import os
 import sys
 sys.path.insert(0, 'panel')
 
@@ -528,8 +557,8 @@ async def create_admin():
     await init_db()
     async with async_session() as session:
         admin = Admin(
-            username="${ADMIN_USER}",
-            password_hash=Admin.hash_password("${ADMIN_PASS}"),
+            username=os.environ["ADMIN_USER"],
+            password_hash=Admin.hash_password(os.environ["ADMIN_PASS"]),
             is_superadmin=True
         )
         session.add(admin)
@@ -881,6 +910,7 @@ uninstall() {
     rm -f /etc/systemd/system/ocserv-panel.service
     systemctl daemon-reload
     
+    backup_panel_data
     rm -rf $PANEL_DIR
     rm -f /root/.ocserv-panel-info
     
