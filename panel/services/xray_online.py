@@ -16,6 +16,7 @@ import logging
 import os
 
 from config import settings
+from services._common import run_sudo_shim
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,39 @@ XRAY_ONLINE_SHIM = os.path.join(settings.PANEL_PATH, "bin", "xray-online")
 TIMEOUT_SECONDS = 10
 
 
+def _clean_online(data) -> dict:
+    """Keep only well-formed entries from the shim's JSON output.
+
+    Extracted from get_xray_online so the validation rules (dict,
+    positive int ``connections``, ``ips`` list, ``first_seen`` dict of
+    str→str) are a named unit. Rules are unchanged.
+    """
+    if not isinstance(data, dict):
+        return {}
+    cleaned = {}
+    for username, info in data.items():
+        if not isinstance(username, str) or not isinstance(info, dict):
+            continue
+        conns = info.get("connections")
+        ips = info.get("ips") or []
+        if not isinstance(conns, int) or conns <= 0:
+            continue
+        first_seen = info.get("first_seen") or {}
+        if not isinstance(first_seen, dict):
+            first_seen = {}
+        cleaned[username] = {
+            "connections": conns,
+            "ips": [str(ip) for ip in ips if ip],
+            "last_seen": str(info.get("last_seen") or ""),
+            # اولین دیده‌شدن هر IP — برای مرتب‌سازی جدیدترین‌ها در
+            # اجرای محدودیت (quota)؛ فیلدهای قدیمی دست نخورده‌اند.
+            "first_seen": {
+                str(k): str(v) for k, v in first_seen.items() if k and v
+            },
+        }
+    return cleaned
+
+
 async def get_xray_online() -> dict:
     """
     وضعیت آنلاین کاربران VLESS از access log خروی.
@@ -32,58 +66,31 @@ async def get_xray_online() -> dict:
     خروجی: {"<username>": {"connections": int, "ips": [...], "last_seen": str,
              "first_seen": {"<ip>": "<ISO>"}}}
     در هر خطایی {} برمی‌گردد.
+
+    The subprocess/timeout plumbing now lives in services._common
+    (shared with services/vless.py::run_xray_sync); log messages,
+    timeout and return shapes are unchanged.
     """
     if not os.path.exists(XRAY_ONLINE_SHIM):
         logger.error("xray-online shim not found; VLESS online status unavailable")
         return {}
     try:
-        process = await asyncio.create_subprocess_exec(
-            "sudo", XRAY_ONLINE_SHIM,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=TIMEOUT_SECONDS
+            returncode, stdout, stderr = await run_sudo_shim(
+                XRAY_ONLINE_SHIM, TIMEOUT_SECONDS
             )
         except asyncio.TimeoutError:
-            process.kill()
             logger.error("xray-online timed out after 10s")
             return {}
-        if process.returncode != 0:
-            err = stderr.decode("utf-8", errors="ignore").strip()
-            logger.error(f"xray-online failed (rc={process.returncode}): {err}")
+        if returncode != 0:
+            logger.error(f"xray-online failed (rc={returncode}): {stderr}")
             return {}
         try:
-            data = json.loads(stdout.decode("utf-8", errors="ignore").strip() or "{}")
+            data = json.loads(stdout or "{}")
         except Exception:
             logger.error("xray-online returned invalid JSON")
             return {}
-        if not isinstance(data, dict):
-            return {}
-        # فقط ورودی‌های سالم نگه داشته می‌شوند.
-        cleaned = {}
-        for username, info in data.items():
-            if not isinstance(username, str) or not isinstance(info, dict):
-                continue
-            conns = info.get("connections")
-            ips = info.get("ips") or []
-            if not isinstance(conns, int) or conns <= 0:
-                continue
-            first_seen = info.get("first_seen") or {}
-            if not isinstance(first_seen, dict):
-                first_seen = {}
-            cleaned[username] = {
-                "connections": conns,
-                "ips": [str(ip) for ip in ips if ip],
-                "last_seen": str(info.get("last_seen") or ""),
-                # اولین دیده‌شدن هر IP — برای مرتب‌سازی جدیدترین‌ها در
-                # اجرای محدودیت (quota)؛ فیلدهای قدیمی دست نخورده‌اند.
-                "first_seen": {
-                    str(k): str(v) for k, v in first_seen.items() if k and v
-                },
-            }
-        return cleaned
+        return _clean_online(data)
     except Exception as e:
         logger.error(f"xray-online execution failed: {e}")
         return {}

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import settings
+from services._common import run_sudo_shim
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,9 @@ EGRESS_ORDER = ("direct", "warp", "proton")
 
 # مسیر shim همگام‌سازی Xray (روی هاست با sudo و به‌عنوان root اجرا می‌شود)
 XRAY_SYNC_SHIM = os.path.join(settings.PANEL_PATH, "bin", "xray-sync")
+
+# Timeout for the xray-sync shim call (was inline in run_xray_sync).
+XRAY_SYNC_TIMEOUT_SECONDS = 30
 
 # فایل مقادیر عمومی VLESS — روی هاست توسط ادمین ساخته می‌شود.
 # اگر نباشد، VLESS «پیکربندی نشده» تلقی می‌شود و UI همان را نشان می‌دهد.
@@ -152,6 +156,10 @@ async def run_xray_sync() -> tuple:
     در scripts/xray-sync.py انجام می‌شود؛ اینجا فقط آن را صدا می‌زند.
     اگر shim وجود نداشته باشد، sync ناموفق تلقی می‌شود (نه اینکه نادیده
     گرفته شود) تا ادمین متوجه شود Xray به‌روز نشده است.
+
+    The subprocess/timeout plumbing now lives in services._common
+    (shared with services/xray_online.py); messages and return
+    shapes are unchanged.
     """
     if not os.path.exists(XRAY_SYNC_SHIM):
         msg = (
@@ -161,23 +169,17 @@ async def run_xray_sync() -> tuple:
         logger.error(msg)
         return False, msg
     try:
-        process = await asyncio.create_subprocess_exec(
-            "sudo", XRAY_SYNC_SHIM,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
+            returncode, out, err = await run_sudo_shim(
+                XRAY_SYNC_SHIM, XRAY_SYNC_TIMEOUT_SECONDS
+            )
         except asyncio.TimeoutError:
-            process.kill()
             return False, "xray-sync timed out after 30s"
-        out = stdout.decode("utf-8", errors="ignore").strip()
-        err = stderr.decode("utf-8", errors="ignore").strip()
-        if process.returncode == 0:
+        if returncode == 0:
             logger.info(f"xray-sync OK: {out}")
             return True, out or "Xray synced"
-        logger.error(f"xray-sync failed (rc={process.returncode}): {err or out}")
-        return False, err or out or f"xray-sync failed (exit {process.returncode})"
+        logger.error(f"xray-sync failed (rc={returncode}): {err or out}")
+        return False, err or out or f"xray-sync failed (exit {returncode})"
     except Exception as e:
         logger.error(f"xray-sync execution failed: {e}")
         return False, str(e)

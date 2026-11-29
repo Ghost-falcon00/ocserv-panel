@@ -4,7 +4,12 @@ xray-sync — همگام‌سازی کاربران VLESS پنل با Xray (اج�
 
 این اسکریپت را پنل (به‌عنوان botdev) با sudo صدا می‌زند؛ خودش روی هاست
 به‌عنوان root اجرا می‌شود:
-    sudo /home/botdev/ocserv-panel/bin/xray-sync
+    sudo <panel-root>/bin/xray-sync
+
+Panel root is self-located from this file (scripts/ is one level below
+the panel root), so the script works wherever the repo is checked out;
+PANEL_PATH in the environment still overrides it. (Previously the
+default was the hardcoded "/home/botdev/ocserv-panel".)
 
 کار اسکریپت:
   1. خواندن (username, vless_uuid) کاربران دارای vless_enabled=1
@@ -49,14 +54,18 @@ UUID_RE = re.compile(
 )
 BACKUPS_TO_KEEP = 3
 
+# Panel root, self-located from this file: scripts/ lives directly
+# under the panel root. PANEL_PATH (environment) still wins.
+PANEL_ROOT = Path(__file__).resolve().parent.parent
 
-def fail(msg: str, code: int = 1) -> "SystemExit":
+
+def _error(msg: str):
+    """Print one error line (was the same print repeated ~8x in main)."""
     print(f"xray-sync: ERROR: {msg}", file=sys.stderr)
-    return SystemExit(code)
 
 
 def panel_db_path() -> Path:
-    panel_path = os.environ.get("PANEL_PATH", "/home/botdev/ocserv-panel")
+    panel_path = os.environ.get("PANEL_PATH", str(PANEL_ROOT))
     return Path(panel_path) / "panel" / "data" / "panel.db"
 
 
@@ -114,22 +123,22 @@ def main() -> int:
     try:
         users = load_vless_users(panel_db_path())
     except Exception as e:
-        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        _error(str(e))
         return 1
 
     if not XRAY_CONFIG.exists():
-        print(f"xray-sync: ERROR: Xray config not found: {XRAY_CONFIG}", file=sys.stderr)
+        _error(f"Xray config not found: {XRAY_CONFIG}")
         return 1
 
     try:
         config = json.loads(XRAY_CONFIG.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"xray-sync: ERROR: cannot parse {XRAY_CONFIG}: {e}", file=sys.stderr)
+        _error(f"cannot parse {XRAY_CONFIG}: {e}")
         return 1
 
     inbounds = config.get("inbounds")
     if not isinstance(inbounds, list):
-        print("xray-sync: ERROR: config has no inbounds list", file=sys.stderr)
+        _error("config has no inbounds list")
         return 1
 
     found = []
@@ -150,11 +159,7 @@ def main() -> int:
 
     missing = [t for t in VLESS_INBOUND_TAGS if t not in found]
     if missing:
-        print(
-            "xray-sync: ERROR: VLESS inbounds missing from config: "
-            + ", ".join(missing),
-            file=sys.stderr,
-        )
+        _error("VLESS inbounds missing from config: " + ", ".join(missing))
         return 1
 
     # نوشتن کانفیگ جدید در فایل موقت و تست آن، پیش از جایگزینی.
@@ -170,7 +175,7 @@ def main() -> int:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        _error(str(e))
         return 1
 
     # تست موفق: بکاپ کانفیگ قبلی، جایگزینی اتمیک، ری‌استارت Xray.
@@ -183,13 +188,10 @@ def main() -> int:
         run(["systemctl", "restart", "xray"], "systemctl restart xray")
         status = run(["systemctl", "is-active", "xray"], "systemctl is-active xray")
         if status != "active":
-            print(
-                f"xray-sync: ERROR: xray is not active after restart: {status}",
-                file=sys.stderr,
-            )
+            _error(f"xray is not active after restart: {status}")
             return 1
     except Exception as e:
-        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        _error(str(e))
         return 1
 
     print(

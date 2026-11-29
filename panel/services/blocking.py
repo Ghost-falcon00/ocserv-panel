@@ -3,16 +3,42 @@ Content Blocking Service
 سرویس مسدودسازی محتوا - Ad Blocker, Porn, Gambling
 """
 
-import asyncio
+import json
 import aiohttp
 import aiofiles
 import os
-from datetime import datetime, timedelta
-from pathlib import Path
+import subprocess
+from datetime import datetime
 from typing import List, Dict, Optional
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_blocklist_line(line: str) -> Optional[str]:
+    """Parse one blocklist line into a domain, or None to skip it.
+
+    Extracted from fetch_blocklist so the hosts-file format
+    (``0.0.0.0 domain`` / ``127.0.0.1 domain``) and the plain-domain
+    format live in one place. Rules are unchanged: comments/empty
+    lines skipped, ``localhost`` skipped, plain domains need a dot.
+    """
+    line = line.strip()
+    if not line or line.startswith('#') or line.startswith('!'):
+        return None
+    # Hosts file format (0.0.0.0 domain.com or 127.0.0.1 domain.com)
+    if line.startswith('0.0.0.0') or line.startswith('127.0.0.1'):
+        parts = line.split()
+        if len(parts) >= 2:
+            domain = parts[1].lower()
+            if domain and domain != 'localhost':
+                return domain
+        return None
+    # Plain domain format
+    domain = line.split()[0].lower()
+    if '.' in domain and not domain.startswith('!'):
+        return domain
+    return None
 
 
 class BlockingService:
@@ -23,10 +49,15 @@ class BlockingService:
     - بلاک سایت‌های قمار
     - بلاک سایت‌های مخرب
     """
-    
+
     # ═══════════════════════════════════════════════════════════
     # منابع بلاک‌لیست از GitHub (بروز و رایگان)
     # ═══════════════════════════════════════════════════════════
+    # NOTE: the per-category "enabled" flag used to live here as a
+    # literal False per category, but nothing ever read it — the
+    # settings file (loaded by load_settings) is the only source of
+    # truth for enabled/disabled, and get_status reads it from there.
+    # The dead keys were removed; see MANIFEST.md.
     BLOCKLIST_SOURCES = {
         "ads": {
             "name": "Ad Blocker",
@@ -36,7 +67,6 @@ class BlockingService:
                 "https://raw.githubusercontent.com/AdguardTeam/AdguardFilters/master/EnglishFilter/sections/adservers.txt",
                 "https://raw.githubusercontent.com/anudeepND/blacklist/master/adservers.txt",
             ],
-            "enabled": False,
         },
         "porn": {
             "name": "Porn Blocker",
@@ -45,7 +75,6 @@ class BlockingService:
                 "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
                 "https://raw.githubusercontent.com/Sinfonietta/hostfiles/master/pornography-hosts",
             ],
-            "enabled": False,
         },
         "gambling": {
             "name": "Gambling Blocker",
@@ -54,7 +83,6 @@ class BlockingService:
                 "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts",
                 "https://raw.githubusercontent.com/Sinfonietta/hostfiles/master/gambling-hosts",
             ],
-            "enabled": False,
         },
         "malware": {
             "name": "Malware Blocker",
@@ -63,7 +91,6 @@ class BlockingService:
                 "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews-gambling-porn/hosts",
                 "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt",
             ],
-            "enabled": False,
         },
         "social": {
             "name": "Social Media Blocker",
@@ -71,22 +98,24 @@ class BlockingService:
             "sources": [
                 "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
             ],
-            "enabled": False,
         },
     }
-    
+
     HOSTS_FILE = "/etc/ocserv/blocked-hosts.txt"
     DNSMASQ_CONFIG = "/etc/dnsmasq.d/ocserv-block.conf"
+    # Path literal for Area 1 (path centralization) — do NOT change here.
     SETTINGS_FILE = "/opt/ocserv-panel/panel/data/blocking_settings.json"
-    
+
+    # The settings-file keys that hold user-editable domain lists.
+    CUSTOM_DOMAINS_KEY = "custom_domains"
+    WHITELIST_KEY = "whitelist"
+
     def __init__(self):
         self.blocked_domains: set = set()
         self.settings: Dict = {}
-        self.last_update: Optional[datetime] = None
-    
+
     async def load_settings(self) -> Dict:
         """بارگذاری تنظیمات از فایل"""
-        import json
         try:
             if os.path.exists(self.SETTINGS_FILE):
                 async with aiofiles.open(self.SETTINGS_FILE, 'r') as f:
@@ -107,10 +136,9 @@ class BlockingService:
         except Exception as e:
             logger.error(f"Error loading blocking settings: {e}")
             return {}
-    
+
     async def save_settings(self) -> bool:
         """ذخیره تنظیمات"""
-        import json
         try:
             os.makedirs(os.path.dirname(self.SETTINGS_FILE), exist_ok=True)
             async with aiofiles.open(self.SETTINGS_FILE, 'w') as f:
@@ -119,106 +147,90 @@ class BlockingService:
         except Exception as e:
             logger.error(f"Error saving blocking settings: {e}")
             return False
-    
+
     async def toggle_category(self, category: str, enabled: bool) -> bool:
         """فعال/غیرفعال کردن یک دسته"""
         await self.load_settings()
-        
+
         if category not in self.BLOCKLIST_SOURCES:
             return False
-        
+
         self.settings[category] = enabled
         await self.save_settings()
-        
+
         # بروزرسانی بلاک‌لیست
         await self.update_blocklists()
-        
+
         logger.info(f"Blocking category '{category}' {'enabled' if enabled else 'disabled'}")
         return True
-    
+
+    async def _modify_domain_list(self, key: str, domain: str, add: bool) -> bool:
+        """Shared add/remove for the custom-domains and whitelist lists.
+
+        Was three near-identical methods (add_custom_domain,
+        remove_custom_domain, add_whitelist): load settings, normalize
+        the domain, append/remove if (not) present, save, rebuild the
+        blocklists. Same sequence and same return values in all three.
+        """
+        await self.load_settings()
+
+        if key not in self.settings:
+            self.settings[key] = []
+
+        domain = domain.lower().strip()
+        domains = self.settings[key]
+        if add:
+            if domain and domain not in domains:
+                domains.append(domain)
+                await self.save_settings()
+                await self.update_blocklists()
+                return True
+            return False
+        if domain in domains:
+            domains.remove(domain)
+            await self.save_settings()
+            await self.update_blocklists()
+            return True
+        return False
+
     async def add_custom_domain(self, domain: str) -> bool:
         """اضافه کردن دامنه سفارشی به بلاک‌لیست"""
-        await self.load_settings()
-        
-        if "custom_domains" not in self.settings:
-            self.settings["custom_domains"] = []
-        
-        domain = domain.lower().strip()
-        if domain and domain not in self.settings["custom_domains"]:
-            self.settings["custom_domains"].append(domain)
-            await self.save_settings()
-            await self.update_blocklists()
-            return True
-        return False
-    
+        return await self._modify_domain_list(self.CUSTOM_DOMAINS_KEY, domain, True)
+
     async def remove_custom_domain(self, domain: str) -> bool:
         """حذف دامنه سفارشی"""
-        await self.load_settings()
-        
-        domain = domain.lower().strip()
-        if domain in self.settings.get("custom_domains", []):
-            self.settings["custom_domains"].remove(domain)
-            await self.save_settings()
-            await self.update_blocklists()
-            return True
-        return False
-    
+        return await self._modify_domain_list(self.CUSTOM_DOMAINS_KEY, domain, False)
+
     async def add_whitelist(self, domain: str) -> bool:
         """اضافه کردن دامنه به لیست سفید (استثنا)"""
-        await self.load_settings()
-        
-        if "whitelist" not in self.settings:
-            self.settings["whitelist"] = []
-        
-        domain = domain.lower().strip()
-        if domain and domain not in self.settings["whitelist"]:
-            self.settings["whitelist"].append(domain)
-            await self.save_settings()
-            await self.update_blocklists()
-            return True
-        return False
-    
+        return await self._modify_domain_list(self.WHITELIST_KEY, domain, True)
+
     async def fetch_blocklist(self, url: str) -> set:
         """دانلود بلاک‌لیست از یک URL"""
         domains = set()
-        
+
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=30) as response:
                     if response.status == 200:
                         content = await response.text()
-                        
+
                         for line in content.split('\n'):
-                            line = line.strip()
-                            
-                            # Skip comments and empty lines
-                            if not line or line.startswith('#') or line.startswith('!'):
-                                continue
-                            
-                            # Parse hosts file format (0.0.0.0 domain.com or 127.0.0.1 domain.com)
-                            if line.startswith('0.0.0.0') or line.startswith('127.0.0.1'):
-                                parts = line.split()
-                                if len(parts) >= 2:
-                                    domain = parts[1].lower()
-                                    if domain and domain != 'localhost':
-                                        domains.add(domain)
-                            else:
-                                # Plain domain format
-                                domain = line.split()[0].lower()
-                                if '.' in domain and not domain.startswith('!'):
-                                    domains.add(domain)
-        
+                            domain = _parse_blocklist_line(line)
+                            if domain:
+                                domains.add(domain)
+
         except Exception as e:
             logger.error(f"Error fetching blocklist from {url}: {e}")
-        
+
         return domains
-    
+
     async def update_blocklists(self) -> bool:
         """بروزرسانی تمام بلاک‌لیست‌ها"""
         await self.load_settings()
-        
+
         all_domains = set()
-        
+
         # جمع‌آوری دامنه‌ها از منابع فعال
         for category, info in self.BLOCKLIST_SOURCES.items():
             if self.settings.get(category, False):
@@ -227,71 +239,84 @@ class BlockingService:
                     domains = await self.fetch_blocklist(source_url)
                     all_domains.update(domains)
                     logger.info(f"  - Got {len(domains)} domains from {source_url}")
-        
+
         # اضافه کردن دامنه‌های سفارشی
         custom = self.settings.get("custom_domains", [])
         all_domains.update(custom)
-        
+
         # حذف دامنه‌های لیست سفید
         whitelist = set(self.settings.get("whitelist", []))
         all_domains -= whitelist
-        
+
         self.blocked_domains = all_domains
-        
+
         # ذخیره در فایل
         await self._write_hosts_file()
         await self._write_dnsmasq_config()
-        
+
         self.settings["last_update"] = datetime.now().isoformat()
         self.settings["total_blocked"] = len(all_domains)
         await self.save_settings()
-        
+
         logger.info(f"Updated blocklists: {len(all_domains)} domains blocked")
         return True
-    
+
+    async def _write_domains_file(self, path: str, header_lines: list, line_for_domain):
+        """Shared writer for the two domain files (hosts + dnsmasq).
+
+        Was two methods with the same makedirs / open / header /
+        sorted-domains loop; only the per-domain line differed.
+        """
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        async with aiofiles.open(path, 'w') as f:
+            for header in header_lines:
+                await f.write(header)
+            for domain in sorted(self.blocked_domains):
+                await f.write(line_for_domain(domain))
+
     async def _write_hosts_file(self):
         """نوشتن فایل hosts برای بلاک"""
         try:
-            os.makedirs(os.path.dirname(self.HOSTS_FILE), exist_ok=True)
-            
-            async with aiofiles.open(self.HOSTS_FILE, 'w') as f:
-                await f.write("# OCServ Panel - Blocked Hosts\n")
-                await f.write(f"# Updated: {datetime.now().isoformat()}\n")
-                await f.write(f"# Total: {len(self.blocked_domains)} domains\n\n")
-                
-                for domain in sorted(self.blocked_domains):
-                    await f.write(f"0.0.0.0 {domain}\n")
-            
+            await self._write_domains_file(
+                self.HOSTS_FILE,
+                ["# OCServ Panel - Blocked Hosts\n",
+                 f"# Updated: {datetime.now().isoformat()}\n",
+                 f"# Total: {len(self.blocked_domains)} domains\n\n"],
+                lambda domain: f"0.0.0.0 {domain}\n",
+            )
             logger.info(f"Wrote {len(self.blocked_domains)} domains to hosts file")
-        
+
         except Exception as e:
             logger.error(f"Error writing hosts file: {e}")
-    
+
     async def _write_dnsmasq_config(self):
         """نوشتن کانفیگ dnsmasq برای بلاک DNS"""
         try:
-            os.makedirs(os.path.dirname(self.DNSMASQ_CONFIG), exist_ok=True)
-            
-            async with aiofiles.open(self.DNSMASQ_CONFIG, 'w') as f:
-                await f.write("# OCServ Panel - DNS Blocklist\n")
-                await f.write(f"# Updated: {datetime.now().isoformat()}\n\n")
-                
-                for domain in sorted(self.blocked_domains):
-                    # Return NXDOMAIN for blocked domains
-                    await f.write(f"address=/{domain}/\n")
-            
-            # Reload dnsmasq if running
-            os.system("systemctl reload dnsmasq 2>/dev/null || true")
-            
+            await self._write_domains_file(
+                self.DNSMASQ_CONFIG,
+                ["# OCServ Panel - DNS Blocklist\n",
+                 f"# Updated: {datetime.now().isoformat()}\n\n"],
+                lambda domain: f"address=/{domain}/\n",
+            )
+
+            # Reload dnsmasq if running (was os.system("systemctl reload
+            # dnsmasq 2>/dev/null || true"); same effect — failures
+            # tolerated, output silenced — via argv, no shell).
+            subprocess.run(
+                ["systemctl", "reload", "dnsmasq"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
             logger.info("Updated dnsmasq config")
-        
+
         except Exception as e:
             logger.error(f"Error writing dnsmasq config: {e}")
-    
+
     async def get_status(self) -> Dict:
         """دریافت وضعیت بلاک‌ها"""
         await self.load_settings()
-        
+
         categories = {}
         for cat, info in self.BLOCKLIST_SOURCES.items():
             categories[cat] = {
@@ -299,7 +324,7 @@ class BlockingService:
                 "description": info["description"],
                 "enabled": self.settings.get(cat, False),
             }
-        
+
         return {
             "categories": categories,
             "total_blocked": self.settings.get("total_blocked", 0),
@@ -307,7 +332,7 @@ class BlockingService:
             "whitelist": self.settings.get("whitelist", []),
             "last_update": self.settings.get("last_update"),
         }
-    
+
     async def search_blocked(self, query: str) -> List[str]:
         """جستجو در دامنه‌های بلاک شده"""
         query = query.lower()
