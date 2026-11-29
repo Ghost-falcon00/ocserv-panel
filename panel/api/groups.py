@@ -15,7 +15,9 @@ from models.group import UserGroup
 from models.user import User
 from api.auth import get_current_admin
 from api.common import get_group_or_404, normalize_domains
+from services.domain_scanner import DomainScanner
 from services.firewall_service import FirewallService
+from services.ocserv import ocserv_service
 
 router = APIRouter(prefix="/api/groups", tags=["Groups"])
 
@@ -192,11 +194,37 @@ async def delete_group(
         select(User).where(User.group_id == group_id)
     )
     users = users_result.scalars().all()
+    member_usernames = {user.username for user in users}
     for user in users:
         user.group_id = None
 
+    # Tear down the group's firewall/DNS leftovers before the row is
+    # gone. DomainScanner only ever iterates groups still in the DB, so
+    # nothing would clean these up afterwards: the per-group dnsmasq
+    # unit (Restart=always) would keep serving the deleted group's
+    # config, and its ipset would never be flushed. setup_group_dns
+    # with empty block lists only unlinks the conf/hosts files and
+    # stops the unit, so it is reused here with the lists cleared in
+    # memory (the row is deleted below, never saved).
+    group.blocked_domains = []
+    group.blocked_categories = []
+    await FirewallService.setup_group_dns(group)
+
     await db.delete(group)
     await db.commit()
+
+    # Online members: drop their FORWARD rules, then disconnect them so
+    # a reconnect re-authenticates with no group rules at all.
+    online_users = await FirewallService.get_online_users()
+    for online in online_users:
+        if online["username"] in member_usernames:
+            if online.get("vpn_ip"):
+                await FirewallService.remove_user_rules(online["vpn_ip"])
+            await ocserv_service.disconnect_user(online["username"])
+
+    # Flush the group's ipsets (v4 + v6). Nothing re-populates them
+    # once the group is gone from the DB.
+    await DomainScanner.sync_group_ipset(group_id, set())
 
     return {"message": "گروه حذف شد"}
 
