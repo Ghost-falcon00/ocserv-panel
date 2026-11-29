@@ -4,8 +4,6 @@ Quota Enforcement Service
 """
 
 import asyncio
-import ipaddress
-import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
@@ -13,15 +11,16 @@ from models.database import async_session
 from models.user import User
 from services.ocserv import ocserv_service
 from services.xray_online import get_xray_online
-from services._common import group_connections_by_username
+from config import settings
+from services._common import group_connections_by_username, validated_ip
 import logging
 
 logger = logging.getLogger(__name__)
 
-# Resolve absolute paths for system binaries to prevent FileNotFoundError
-# in systemd services (same pattern as FirewallService).
-CMD_IPTABLES = shutil.which("iptables") or "/sbin/iptables"
-CMD_SS = shutil.which("ss") or "/usr/bin/ss"
+# System binaries come from settings (config.py resolves them once
+# via shutil.which); no per-module copies.
+CMD_IPTABLES = settings.IPTABLES_PATH
+CMD_SS = settings.SS_PATH
 
 # One definition of the connection-limit enforcement constants, shared
 # by the ocserv pass and the VLESS pass of check_connection_limits.
@@ -29,18 +28,6 @@ DEFAULT_BLOCK_SECONDS = 86400  # 1 day
 OCSERV_BLOCK_PORTS = (443,)
 VLESS_BLOCK_PORTS = (8444, 8445, 8446)
 DEFAULT_BLOCK_PORTS = OCSERV_BLOCK_PORTS
-
-
-def _validated_ip(ip) -> str | None:
-    """Return the normalized IP string, or None (with a log line) if
-    the value is not a valid IPv4/IPv6 address. Callers must not run
-    any command -- or write the value anywhere -- when this is None.
-    """
-    try:
-        return str(ipaddress.ip_address(str(ip).strip()))
-    except ValueError:
-        logger.warning("Refusing to act on invalid IP %r", ip)
-        return None
 
 
 def _newest_excess(items, max_allowed, key):
@@ -85,7 +72,8 @@ class QuotaService:
     - کنترل تعداد اتصال همزمان per-user
     """
 
-    BLOCKED_FILE = "/etc/ocserv/blocked_ips.txt"
+    # Single source of truth (config.py); the connect hook reads the same file.
+    BLOCKED_FILE = settings.BLOCKED_IPS_FILE
 
     def __init__(self):
         self._blocked_ips = {}  # IP -> {unblock_time, username, reason}
@@ -142,7 +130,7 @@ class QuotaService:
         try:
             # Validate before the IP reaches any file or command:
             # it comes from ocserv session data, not from us.
-            ip = _validated_ip(ip)
+            ip = validated_ip(ip)
             if ip is None:
                 return
 
@@ -205,7 +193,7 @@ class QuotaService:
     async def unblock_ip(self, ip: str) -> bool:
         """رفع بلاک IP - دستی یا خودکار"""
         try:
-            ip = _validated_ip(ip)
+            ip = validated_ip(ip)
             if ip is None:
                 return False
 
@@ -397,7 +385,7 @@ class QuotaService:
                 )
                 blocked = 0
                 for ip in reversed(excess_ips):
-                    clean_ip = _validated_ip(ip)
+                    clean_ip = validated_ip(ip)
                     if clean_ip is None:
                         continue
                     if self._is_blocked(clean_ip):

@@ -10,7 +10,6 @@ directory/port come from ``settings`` (config.py), not literals here.
 """
 
 import asyncio
-import ipaddress
 import logging
 import shlex
 import subprocess
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from models.group import UserGroup
 from models.user import User
+from services._common import validated_ip
 from services.domain_scanner import DomainScanner
 from services.ocserv import ocserv_service
 
@@ -56,22 +56,6 @@ DOH_IPS = [
     "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3",                                # CF Families
     "76.76.2.0", "76.76.10.0"                                                  # ControlD
 ]
-
-
-def _validated_ip(ip) -> str | None:
-    """Return the normalized IP string, or None (with a log line) if
-    the value is not a valid IPv4/IPv6 address. Callers must not run
-    any command — or write the value anywhere — when this is None.
-
-    NOTE: quota.py has an identical copy of this helper. It is outside
-    Area 1; the two copies should be unified into one shared helper
-    when quota.py is next touched (see MANIFEST.md).
-    """
-    try:
-        return str(ipaddress.ip_address(str(ip).strip()))
-    except ValueError:
-        logger.warning("Refusing to act on invalid IP %r", ip)
-        return None
 
 
 def _run(cmd: list, *, capture: bool = False) -> subprocess.CompletedProcess:
@@ -298,7 +282,7 @@ class FirewallService:
         # malformed value must never reach a command line. (Previously
         # apply_user_rules trusted its argument; the only behavioural
         # change is that a bogus IP now creates no rules at all.)
-        ip_str = _validated_ip(vpn_ip)
+        ip_str = validated_ip(vpn_ip)
         if ip_str is None:
             return
         vpn_ip = ip_str
@@ -417,7 +401,7 @@ class FirewallService:
         # Validate first: an untrusted/malformed value must never reach
         # any command line, and must not be able to turn the listing
         # into a substring match on other users' rules.
-        ip_str = _validated_ip(vpn_ip)
+        ip_str = validated_ip(vpn_ip)
         if ip_str is None:
             return
 

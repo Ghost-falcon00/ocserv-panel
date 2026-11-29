@@ -10,6 +10,7 @@ timeouts and log-file settings.
 """
 
 import asyncio
+import ipaddress
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -74,6 +75,22 @@ async def run_sudo_shim(shim, timeout):
         stdout.decode("utf-8", errors="ignore").strip(),
         stderr.decode("utf-8", errors="ignore").strip(),
     )
+
+
+def validated_ip(ip) -> str | None:
+    """Return the normalized IP string, or None (with a log line) if
+    the value is not a valid IPv4/IPv6 address. Callers must not run
+    any command -- or write the value anywhere -- when this is None.
+
+    Was an identical copy in quota.py and firewall_service.py; now the
+    single definition. (The warning now logs under services._common
+    instead of the caller's module — same message, same content.)
+    """
+    try:
+        return str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        logging.getLogger(__name__).warning("Refusing to act on invalid IP %r", ip)
+        return None
 
 
 def group_connections_by_username(connections):

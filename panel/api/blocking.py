@@ -138,17 +138,10 @@ async def remove_whitelist_domain(
     admin = Depends(get_current_admin)
 ):
     """حذف دامنه از لیست سفید"""
-    # NOTE: BlockingService has no remove_whitelist() method, so this
-    # endpoint still manipulates blocking_service.settings directly
-    # (load / remove / save / update). A service method is Area 2's
-    # call — see MANIFEST.md. Behaviour is unchanged.
-    await blocking_service.load_settings()
-
-    whitelist = blocking_service.settings.get("whitelist", [])
-    if domain in whitelist:
-        whitelist.remove(domain)
-        await blocking_service.save_settings()
-        await blocking_service.update_blocklists()
+    # Goes through the service like add_whitelist does (it normalizes
+    # the domain first, so a differently-cased request now removes the
+    # entry instead of 404ing — the only behaviour change here).
+    if await blocking_service.remove_whitelist(domain):
         return {"success": True, "message": f"دامنه {domain} از لیست سفید حذف شد"}
 
     raise HTTPException(status_code=404, detail="Domain not found in whitelist")

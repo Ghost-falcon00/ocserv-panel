@@ -451,8 +451,8 @@ server-drain-ms = 0
 use-dbus = no
 
 # Custom Hooks (Firewall / Blocking)
-connect-script = /opt/ocserv-panel/scripts/on_connect.py
-disconnect-script = /opt/ocserv-panel/scripts/on_disconnect.py
+connect-script = ${PANEL_DIR}/scripts/on_connect.py
+disconnect-script = ${PANEL_DIR}/scripts/on_disconnect.py
 EOF
 
     # Create password file

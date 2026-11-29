@@ -57,6 +57,14 @@ class TrafficService:
         # attribute name is part of that call site, keep it).
         self._last_traffic: Dict[str, Dict[str, int]] = {}
 
+    def get_last_traffic(self) -> Dict[str, Dict[str, int]]:
+        """Public read of the per-user rx/tx speed cache.
+
+        api/dashboard.py::get_live_traffic used to read the private
+        ``_last_traffic`` attribute directly; the cache stays the same.
+        """
+        return self._last_traffic
+
     async def _update_online_user(self, username, user, connections, vless_online):
         """One online (ocserv) user: first-connection/expiry bookkeeping,
         traffic delta + speed, immediate traffic-limit enforcement."""

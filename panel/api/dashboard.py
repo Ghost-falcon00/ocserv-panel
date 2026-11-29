@@ -268,11 +268,8 @@ async def get_live_traffic(
         # Get traffic info
         traffic = await ocserv_service.get_user_traffic(username)
 
-        # Get speed from cache
-        # NOTE: reads traffic_service._last_traffic, a private cache.
-        # A public accessor belongs in services/traffic.py (Area 2);
-        # left as-is here so no service signature changes.
-        last = traffic_service._last_traffic.get(username, {})
+        # Get speed from the traffic service's public cache accessor.
+        last = traffic_service.get_last_traffic().get(username, {})
         rx_speed = last.get('rx_speed', 0) if last else 0
         tx_speed = last.get('tx_speed', 0) if last else 0
 

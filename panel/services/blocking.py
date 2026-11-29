@@ -4,6 +4,7 @@ Content Blocking Service
 """
 
 import json
+from config import settings
 import aiohttp
 import aiofiles
 import os
@@ -103,8 +104,9 @@ class BlockingService:
 
     HOSTS_FILE = "/etc/ocserv/blocked-hosts.txt"
     DNSMASQ_CONFIG = "/etc/dnsmasq.d/ocserv-block.conf"
-    # Path literal for Area 1 (path centralization) — do NOT change here.
-    SETTINGS_FILE = "/opt/ocserv-panel/panel/data/blocking_settings.json"
+    # Settings file under the panel root (config.py is the single source
+    # for the install path; /etc paths above are system paths, not install paths).
+    SETTINGS_FILE = str(settings.panel_path / "panel" / "data" / "blocking_settings.json")
 
     # The settings-file keys that hold user-editable domain lists.
     CUSTOM_DOMAINS_KEY = "custom_domains"
@@ -204,6 +206,10 @@ class BlockingService:
     async def add_whitelist(self, domain: str) -> bool:
         """اضافه کردن دامنه به لیست سفید (استثنا)"""
         return await self._modify_domain_list(self.WHITELIST_KEY, domain, True)
+
+    async def remove_whitelist(self, domain: str) -> bool:
+        """حذف دامنه از لیست سفید (استثنا)"""
+        return await self._modify_domain_list(self.WHITELIST_KEY, domain, False)
 
     async def fetch_blocklist(self, url: str) -> set:
         """دانلود بلاک‌لیست از یک URL"""

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 import aiohttp
 
+from config import settings
 from models.admin import Admin
 from api.auth import get_current_admin
 from api.common import require_superadmin
@@ -33,10 +34,8 @@ class UpdateCheckResponse(BaseModel):
 def get_local_commit_hash() -> str:
     """دریافت هش کامیت فعلی از گیت لوکال"""
     try:
-        # Use simple git rev-parse
-        # NOTE (Area 1 owns path centralization): "/opt/ocserv-panel"
-        # is intentionally unchanged here — see MANIFEST.md.
-        panel_dir = "/opt/ocserv-panel"
+        # Use simple git rev-parse (panel root from settings).
+        panel_dir = settings.PANEL_PATH
         # For development environments like Windows, fallback to current dir
         if not os.path.exists(panel_dir):
             panel_dir = os.getcwd()
@@ -113,9 +112,7 @@ async def perform_update(current_admin: Admin = Depends(get_current_admin)):
     require_superadmin(current_admin)
 
     try:
-        # NOTE (Area 1 owns path centralization): "/opt/ocserv-panel"
-        # literals are intentionally unchanged here — see MANIFEST.md.
-        script_path = "/opt/ocserv-panel/update.sh"
+        script_path = str(settings.panel_path / "update.sh")
 
         if not os.path.exists(script_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="فایل آپدیت پیدا نشد")
@@ -128,7 +125,7 @@ async def perform_update(current_admin: Admin = Depends(get_current_admin)):
         # Python will shutdown, systemd will kill our python process and start a new one
         subprocess.Popen(
             ["/bin/bash", script_path],
-            cwd="/opt/ocserv-panel",
+            cwd=settings.PANEL_PATH,
             start_new_session=True, # Detach from parent
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL

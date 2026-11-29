@@ -3,13 +3,14 @@ Routes API
 مدیریت روت‌های VPN
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Literal, Optional
 import aiofiles
 import ipaddress
 import re
 from api.auth import get_current_admin
+from config import settings
 from services.ocserv import ocserv_service
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
@@ -32,9 +33,8 @@ class RouteItem(BaseModel):
 # Helper Functions
 # ═══════════════════════════════════════════════════════════
 
-# NOTE (Area 1 owns path centralization): this literal is intentionally
-# unchanged here — see MANIFEST.md "path literals for Area 1".
-OCSERV_CONFIG = "/etc/ocserv/ocserv.conf"
+# ocserv config path — single source of truth is settings (config.py).
+OCSERV_CONFIG = settings.OCSERV_CONFIG_PATH
 
 # Note shown on every successful route write (add / remove / bulk).
 ROUTE_RESTART_NOTE = "برای اعمال تغییرات، سرور را restart کنید"

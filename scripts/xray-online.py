@@ -4,12 +4,12 @@ xray-online — خواندن وضعیت آنلاین کاربران VLESS از a
 
 این اسکریپت را پنل (به‌عنوان botdev) با sudo صدا می‌زند؛ خودش روی هاست
 به‌عنوان root اجرا می‌شود:
-    sudo /home/botdev/ocserv-panel/bin/xray-online
+    sudo <panel-root>/bin/xray-online
 
 نکته استقرار: shim ‏bin/xray-online‏ و ورودی sudoers آن در ریپو نیستند؛
 موقع دیپلوی روی هاست ساخته می‌شوند (دقیقاً مثل bin/xray-sync):
-    bin/xray-online -> exec sudo /usr/bin/python3 /home/botdev/ocserv-panel/scripts/xray-online.py "$@"
-    /etc/sudoers.d/ocserv-panel: botdev ALL=(ALL) NOPASSWD: /home/botdev/ocserv-panel/bin/xray-online
+    bin/xray-online -> exec sudo /usr/bin/python3 <panel-root>/scripts/xray-online.py "$@"
+    /etc/sudoers.d/ocserv-panel: botdev ALL=(ALL) NOPASSWD: <panel-root>/bin/xray-online
 
 چرا access log؟ آمار داخلی Xray (stats API) در این نسخه کار نمی‌کند
 (inbound مخصوص API به‌جای سرویس API به outbound آزادی می‌رود)، پس
