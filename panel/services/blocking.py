@@ -23,10 +23,26 @@ def _parse_blocklist_line(line: str) -> Optional[str]:
     (``0.0.0.0 domain`` / ``127.0.0.1 domain``) and the plain-domain
     format live in one place. Rules are unchanged: comments/empty
     lines skipped, ``localhost`` skipped, plain domains need a dot.
+    AdGuard-style rules (``||example.com^``) are reduced to the bare
+    domain; filter-rule lines that are not plain domains at all —
+    exception rules (``@@...``), rules with options (``$...``) and
+    rules matching a path/regex (contain ``/``) — are skipped, so
+    they can never land in the hosts file or a dnsmasq
+    ``address=/.../`` line as garbage.
     """
     line = line.strip()
     if not line or line.startswith('#') or line.startswith('!'):
         return None
+    # AdGuard/uBlock-style filter rules are not domains.
+    if line.startswith('@@') or '$' in line or '/' in line:
+        return None
+    # AdGuard domain rule: ``||example.com^`` -> ``example.com``.
+    if line.startswith('||'):
+        line = line[2:].rstrip('^')
+        if not line:
+            return None
+    elif line.endswith('^'):
+        line = line[:-1]
     # Hosts file format (0.0.0.0 domain.com or 127.0.0.1 domain.com)
     if line.startswith('0.0.0.0') or line.startswith('127.0.0.1'):
         parts = line.split()
