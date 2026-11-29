@@ -118,15 +118,23 @@ function showToast(message, type = 'info') {
 
 // Sidebar toggle — on mobile the sidebar slides in as an overlay
 // (class .active + #sidebar-overlay); on desktop it collapses.
+// Desktop/mobile states are mutually exclusive: entering one mode clears
+// the other's classes, so a stuck .collapsed can never shrink the
+// mobile sidebar into a sliver (and vice versa).
 function toggleSidebar() {
     const sidebar = document.querySelector('.sidebar');
     const overlay = document.getElementById('sidebar-overlay');
+    const main = document.querySelector('.main-content');
     if (window.innerWidth <= 768) {
+        sidebar.classList.remove('collapsed');
+        if (main) main.classList.remove('expanded');
         sidebar.classList.toggle('active');
         if (overlay) overlay.classList.toggle('visible');
     } else {
+        sidebar.classList.remove('active');
+        if (overlay) overlay.classList.remove('visible');
         sidebar.classList.toggle('collapsed');
-        document.querySelector('.main-content').classList.toggle('expanded');
+        if (main) main.classList.toggle('expanded');
     }
 }
 
