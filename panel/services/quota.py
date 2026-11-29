@@ -134,11 +134,14 @@ class QuotaService:
             if ip is None:
                 return
 
-            # اگر همین IP هنوز بلاک است، رول تکراری نمی‌سازیم و تسک
-            # آنبلاک تکراری هم نمی‌سازیم. اگر پورت‌های تازه‌ای خواسته
-            # شده‌اند (مثلاً اول برای ocserv بلاک شده و حالا برای VLESS)،
-            # فقط همان پورت‌های جاافتاده اضافه می‌شوند و رکورد به‌روز
-            # می‌شود؛ آنبلاک همان یک تسک قبلی همه‌شان را برمی‌دارد.
+            # اگر همین IP هنوز بلاک است، رول تکراری نمی‌سازیم. اگر
+            # پورت‌های تازه‌ای خواسته شده‌اند (مثلاً اول برای VLESS
+            # بلاک شده و حالا برای ocserv)، فقط همان پورت‌های جاافتاده
+            # اضافه می‌شوند و رکورد به‌روز می‌شود؛ چون این یک تخلف
+            # تازه است، پنجره بلاک هم تازه می‌شود و یک تسک آنبلاک تازه
+            # برای پنجره تازه ساخته می‌شود (تسک قبلی با دیدن پنجره
+            # فعال، کاری نمی‌کند). آنبلاک همه پورت‌ها را یکجا
+            # برمی‌دارد.
             existing = self._blocked_ips.get(ip)
             if existing is not None and self._is_blocked(ip):
                 stored_ports = tuple(existing.get("ports", DEFAULT_BLOCK_PORTS)
@@ -150,6 +153,19 @@ class QuotaService:
                 for port in missing:
                     self._iptables("-I", ip, port)
                 existing["ports"] = stored_ports + tuple(missing)
+                # A merge is a fresh offence, not a leftover of the old
+                # one: refresh the window so the newly added ports are
+                # not lifted by the original block's unblock task
+                # moments later. The old task wakes at the old time,
+                # sees the window is still active and stands down
+                # (see _unblock_ip_later); the new task below removes
+                # all ports at once, as before.
+                existing["unblock_time"] = max(
+                    existing["unblock_time"],
+                    datetime.now() + timedelta(seconds=seconds),
+                )
+                remaining = (existing["unblock_time"] - datetime.now()).total_seconds()
+                asyncio.create_task(self._unblock_ip_later(ip, remaining))
                 logger.info(f"IP {ip} already blocked; added ports {missing}")
                 return
 
@@ -185,9 +201,16 @@ class QuotaService:
         except Exception as e:
             logger.error(f"Error blocking IP {ip}: {e}")
 
-    async def _unblock_ip_later(self, ip: str, seconds: int):
+    async def _unblock_ip_later(self, ip: str, seconds: float):
         """رفع بلاک IP بعد از مدت مشخص"""
         await asyncio.sleep(seconds)
+        # The block may have been merged into (see _temp_block_ip) and
+        # its window refreshed since this task was scheduled; a stale
+        # task must not lift a block whose window is still active.
+        # The task scheduled for the refreshed window does the unblock.
+        existing = self._blocked_ips.get(ip)
+        if existing is not None and existing.get("unblock_time", datetime.min) > datetime.now():
+            return
         await self.unblock_ip(ip)
 
     async def unblock_ip(self, ip: str) -> bool:
