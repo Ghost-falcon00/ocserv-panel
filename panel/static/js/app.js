@@ -74,9 +74,13 @@ function checkAuth() {
     return true;
 }
 
-function logout() {
-    // Best-effort cookie clear for any non-HttpOnly copy; the HttpOnly
-    // cookie itself cannot be cleared from JS and expires with the token.
+async function logout() {
+    // Clear the HttpOnly cookie server-side, then redirect.
+    try {
+        await fetch('/api/auth/logout', {method: 'POST', credentials: 'same-origin'});
+    } catch (e) {
+        // Best-effort: fall through to the local clear + redirect.
+    }
     document.cookie = 'access_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/;';
     window.location.href = '/login';
 }

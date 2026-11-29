@@ -404,7 +404,7 @@ async def get_user_traffic(
 
     # Get real-time traffic if online
     if user.is_online:
-        live_traffic = await ocserv_service.get_user_traffic(user.username)
+        live_traffic = await ocserv_service.get_user_traffic(user.username) or {"rx": 0, "tx": 0}
     else:
         live_traffic = {"rx": 0, "tx": 0}
 

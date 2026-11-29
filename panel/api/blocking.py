@@ -158,7 +158,7 @@ async def search_blocked_domains(
 
     # Load blocklist if empty
     if not blocking_service.blocked_domains:
-        await blocking_service.update_blocklists()
+        await blocking_service.ensure_blocked_loaded()
 
     results = await blocking_service.search_blocked(q)
     return {

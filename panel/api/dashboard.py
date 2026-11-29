@@ -318,7 +318,7 @@ async def get_live_traffic(
     result = []
     for username, data in user_data.items():
         # Get traffic info
-        traffic = await ocserv_service.get_user_traffic(username)
+        traffic = await ocserv_service.get_user_traffic(username) or {}
 
         # Get speed from the traffic service's public cache accessor.
         last = traffic_service.get_last_traffic().get(username, {})
