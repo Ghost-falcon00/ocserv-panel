@@ -188,6 +188,20 @@
 {% block scripts %}
 <script src="/static/js/chart.umd.min.js"></script>
 <script>
+    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
+    if (typeof escapeHtml !== 'function') {
+        var escapeHtml = function (value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+    }
+
+    // Alert severity is interpolated into a class attribute: allow only known values.
+    function safeSeverity(severity) {
+        return ['info', 'warning', 'error', 'success'].includes(severity) ? severity : 'info';
+    }
+
     let trafficChart = null;
 
     // Initialize dashboard
@@ -200,6 +214,22 @@
 
         // Chart days change
         document.getElementById('chart-days').addEventListener('change', loadTrafficChart);
+
+        // Delegated handler for the online-users list (username travels via
+        // data-username, never interpolated into an onclick handler).
+        document.getElementById('online-users-list').addEventListener('click', (event) => {
+            const btn = event.target.closest('[data-action="disconnect"]');
+            if (!btn) return;
+            disconnectUser(btn.dataset.username || '');
+        });
+
+        // Delegated handler for the blocked-IPs list (IP travels via data-ip,
+        // never interpolated into an onclick handler).
+        document.getElementById('blocked-ips-list').addEventListener('click', (event) => {
+            const btn = event.target.closest('[data-action="unblock"]');
+            if (!btn) return;
+            unblockIP(btn.dataset.ip || '');
+        });
     });
 
     async function loadDashboard() {
@@ -289,21 +319,21 @@
             container.innerHTML = Object.values(grouped).map((user, idx) => `
             <div class="online-user-item">
                 <div class="user-info">
-                    <span class="user-avatar">${user.username.charAt(0).toUpperCase()}</span>
+                    <span class="user-avatar">${escapeHtml(user.username.charAt(0).toUpperCase())}</span>
                     <div>
-                        <span class="user-name">${user.username} ${user.count > 1 ? `<span class="conn-badge">${user.count}</span>` : ''}</span>
+                        <span class="user-name">${escapeHtml(user.username)} ${user.count > 1 ? `<span class="conn-badge">${user.count}</span>` : ''}</span>
                         <div class="user-ip-wrap">
-                            <span class="user-ip">${user.client_ips[0]}</span>
+                            <span class="user-ip">${escapeHtml(user.client_ips[0])}</span>
                             ${user.count > 1 ? `<button class="btn-expand" onclick="toggleIPs('ips-${idx}')">(+${user.count - 1})</button>` : ''}
                         </div>
                         ${user.count > 1 ? `
                         <div class="ip-list hidden" id="ips-${idx}">
-                            ${user.client_ips.slice(1).map(ip => `<span class="extra-ip">📱 ${ip}</span>`).join('')}
+                            ${user.client_ips.slice(1).map(ip => `<span class="extra-ip">📱 ${escapeHtml(ip)}</span>`).join('')}
                         </div>
                         ` : ''}
                     </div>
                 </div>
-                <button class="btn-icon danger" onclick="disconnectUser('${user.username}')" title="قطع اتصال">
+                <button class="btn-icon danger" data-action="disconnect" data-username="${escapeHtml(user.username)}" title="قطع اتصال">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <line x1="18" y1="6" x2="6" y2="18"/>
                         <line x1="6" y1="6" x2="18" y2="18"/>
@@ -342,7 +372,7 @@
             }
 
             container.innerHTML = alerts.map(alert => `
-            <div class="alert-item ${alert.severity}">
+            <div class="alert-item ${safeSeverity(alert.severity)}">
                 <div class="alert-icon">
                     ${alert.type === 'traffic' ?
                     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>' :
@@ -350,8 +380,8 @@
                 }
                 </div>
                 <div class="alert-content">
-                    <span class="alert-user">${alert.username}</span>
-                    <span class="alert-message">${alert.message}</span>
+                    <span class="alert-user">${escapeHtml(alert.username)}</span>
+                    <span class="alert-message">${escapeHtml(alert.message)}</span>
                 </div>
             </div>
         `).join('');
@@ -373,11 +403,11 @@
             container.innerHTML = connections.map(conn => `
             <div class="recent-item">
                 <div class="recent-user">
-                    <span class="status-dot ${conn.status}"></span>
-                    <span>${conn.username}</span>
+                    <span class="status-dot ${escapeHtml(conn.status)}"></span>
+                    <span>${escapeHtml(conn.username)}</span>
                 </div>
                 <div class="recent-meta">
-                    <span>${conn.client_ip || '-'}</span>
+                    <span>${escapeHtml(conn.client_ip || '-')}</span>
                     <span>${formatDate(conn.connected_at)}</span>
                 </div>
             </div>
@@ -487,11 +517,11 @@
             container.innerHTML = ips.map(ip => `
                 <div class="blocked-ip-item">
                     <div class="ip-info">
-                        <span class="ip-address">🚫 ${ip.ip}</span>
-                        <span class="ip-user">کاربر: ${ip.username || '-'}</span>
+                        <span class="ip-address">🚫 ${escapeHtml(ip.ip)}</span>
+                        <span class="ip-user">کاربر: ${escapeHtml(ip.username || '-')}</span>
                         <span class="ip-remaining">باقیمانده: ${formatDuration(ip.remaining_seconds)}</span>
                     </div>
-                    <button class="btn btn-secondary btn-sm" onclick="unblockIP('${ip.ip}')">
+                    <button class="btn btn-secondary btn-sm" data-action="unblock" data-ip="${escapeHtml(ip.ip)}">
                         آنبلاک
                     </button>
                 </div>
