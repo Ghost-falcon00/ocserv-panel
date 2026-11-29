@@ -42,19 +42,6 @@ bash <(curl -sL https://raw.githubusercontent.com/Ghost-falcon00/ocserv-panel/ma
 
 ---
 
-## 📸 تصاویر
-
-### داشبورد
-![Dashboard](docs/screenshots/dashboard.png)
-
-### مدیریت کاربران
-![Users](docs/screenshots/users.png)
-
-### تنظیمات
-![Settings](docs/screenshots/settings.png)
-
----
-
 ## 🔧 دستورات
 
 ```bash
@@ -69,6 +56,12 @@ systemctl restart ocserv-panel
 
 # مشاهده لاگ
 journalctl -u ocserv-panel -f
+
+# بروزرسانی پنل (از دایرکتوری نصب)
+bash update.sh
+
+# حذف پنل (سرویس OCServ دست‌نخورده می‌ماند)
+bash install.sh uninstall
 ```
 
 ---
@@ -101,15 +94,19 @@ sudo openconnect --protocol=anyconnect YOUR_SERVER_IP
 
 ```
 ocserv-panel/
-├── install.sh          # اسکریپت نصب
+├── install.sh          # اسکریپت نصب (نصب تازه؛ uninstall هم دارد)
+├── update.sh           # اسکریپت بروزرسانی (git pull + مهاجرت + ریستارت)
 ├── panel/
 │   ├── app.py          # اپلیکیشن FastAPI
 │   ├── config.py       # تنظیمات
+│   ├── requirements.txt
+│   ├── vless_public.json  # کلیدهای عمومی VLESS (فقط خواندنی)
 │   ├── models/         # مدل‌های دیتابیس
 │   ├── services/       # سرویس‌ها
 │   ├── api/            # API endpoints
 │   ├── templates/      # قالب‌های HTML
 │   └── static/         # فایل‌های استاتیک
+├── scripts/            # هوک‌های ocserv (on_connect/on_disconnect) و ابزار Xray
 └── README.md
 ```
 

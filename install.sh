@@ -25,7 +25,10 @@ PANEL_DIR="/opt/ocserv-panel"
 OCSERV_PORT=4443
 GITHUB_RAW="https://raw.githubusercontent.com/Ghost-falcon00/ocserv-panel/main"
 
-# Functions
+# ============================== Functions ==============================
+# Sections: logging/helpers | input | install steps | services | teardown
+
+# --- Logging helpers ---
 print_banner() {
     clear
     echo -e "${PURPLE}"
@@ -151,13 +154,17 @@ get_user_input() {
     PANEL_PORT=$(find_free_port)
     
     # Generate random path for extra security
-    PANEL_PATH=$(generate_random_string 12)
+    # NOTE: this is the secret URL path, NOT the panel's filesystem root.
+    # It must NOT be called PANEL_PATH: panel/config.py's settings.PANEL_PATH
+    # is the filesystem root (BASE_DIR.parent) and .env overrides it, so a
+    # random string here would clobber it and break the panel.
+    PANEL_URL_PATH=$(generate_random_string 12)
     
     echo ""
     log_info "Domain: $DOMAIN"
     log_info "Admin: $ADMIN_USER"
     log_info "Panel Port: $PANEL_PORT"
-    log_info "Panel Secret Path: /$PANEL_PATH"
+    log_info "Panel Secret Path: /$PANEL_URL_PATH"
     echo ""
     
     read -p "$(echo -e ${YELLOW}Continue with these settings? \[Y/n\]: ${NC})" CONFIRM
@@ -207,7 +214,6 @@ setup_ssl() {
         log_info "Found existing Let's Encrypt certificate"
         ln -sf /etc/letsencrypt/live/$DOMAIN/fullchain.pem /etc/ocserv/ssl/server-cert.pem
         ln -sf /etc/letsencrypt/live/$DOMAIN/privkey.pem /etc/ocserv/ssl/server-key.pem
-        USE_LETSENCRYPT=true
         log_success "Using existing Let's Encrypt certificate"
         return
     fi
@@ -282,9 +288,9 @@ setup_ssl() {
             ln -sf /etc/letsencrypt/live/$DOMAIN/privkey.pem /etc/ocserv/ssl/server-key.pem
             log_success "Let's Encrypt certificate obtained"
             
-            # Setup auto-renewal
-            cat > /etc/cron.d/certbot-ocserv << 'CRONEOF'
-0 0 1 * * root /snap/bin/certbot renew --quiet && systemctl reload ocserv
+            # Setup auto-renewal (with the certbot command actually used above)
+            cat > /etc/cron.d/certbot-ocserv << CRONEOF
+0 0 1 * * root $CERTBOT_CMD renew --quiet && systemctl reload ocserv
 CRONEOF
         else
             log_warning "Let's Encrypt failed. Creating self-signed certificate..."
@@ -370,9 +376,6 @@ use-occtl = true
 pid-file = /run/ocserv.pid
 server-stats-reset-time = 604800
 
-# Connect script - check blocked IPs before allowing connection
-connect-script = /etc/ocserv/check_blocked.sh
-
 # Network
 device = vpns
 predictable-ips = true
@@ -456,7 +459,7 @@ EOF
     touch /etc/ocserv/ocpasswd
     chmod 600 /etc/ocserv/ocpasswd
     
-    # Create blocked IPs file and connect script
+    # Create blocked IPs file (read by the panel's quota service)
     touch /etc/ocserv/blocked_ips.txt
     chmod 644 /etc/ocserv/blocked_ips.txt
     
@@ -513,7 +516,7 @@ setup_panel() {
     cat > panel/.env << EOF
 SECRET_KEY=$(generate_random_string 32)
 PANEL_PORT=${PANEL_PORT}
-PANEL_PATH=${PANEL_PATH}
+PANEL_URL_PATH=${PANEL_URL_PATH}
 ADMIN_USER=${ADMIN_USER}
 DOMAIN=${DOMAIN}
 EOF
@@ -525,10 +528,6 @@ EOF
     # Create logs directory
     mkdir -p panel/logs
     chmod 755 panel/logs
-    
-    # Copy connect script to OCServ
-    cp scripts/check_blocked.sh /etc/ocserv/check_blocked.sh
-    chmod +x /etc/ocserv/check_blocked.sh
     
     log_success "Panel installed"
 }
@@ -598,7 +597,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dnsmasq --no-daemon --port=5300%i --conf-file=/dev/null --addn-hosts=/etc/ocserv/dns/group_%i.hosts --server=1.1.1.1 --server=8.8.8.8
+ExecStart=/usr/sbin/dnsmasq --no-daemon --no-resolv --port=5300%i --conf-file=/etc/ocserv/dns/group_%i.conf --addn-hosts=/etc/ocserv/dns/group_%i.hosts
 Restart=always
 
 [Install]
@@ -829,8 +828,8 @@ save_install_info() {
     cat > /root/.ocserv-panel-info << EOF
 Domain: ${DOMAIN}
 Panel URL: https://${DOMAIN}:${PANEL_PORT}
-Panel Secret Path: /${PANEL_PATH}
-Full Panel URL: https://${DOMAIN}:${PANEL_PORT}/${PANEL_PATH}
+Panel Secret Path: /${PANEL_URL_PATH}
+Full Panel URL: https://${DOMAIN}:${PANEL_PORT}/${PANEL_URL_PATH}
 Admin Username: ${ADMIN_USER}
 VPN Port: ${OCSERV_PORT}
 Installed: $(date)
@@ -876,7 +875,8 @@ print_info() {
     echo ""
 }
 
-# Main installation flow
+# ============================== Main flow ==============================
+# Order of steps is intentional; keep it.
 main() {
     print_banner
     check_root
