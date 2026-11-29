@@ -3,7 +3,9 @@ Settings API
 API تنظیمات OCServ
 """
 
+import ipaddress
 import logging
+import re
 from typing import Optional, List, Dict, Tuple
 
 import aiofiles
@@ -81,6 +83,69 @@ def _control_response(success: bool, ok_message: str, error_detail: str) -> Serv
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail=error_detail
     )
+
+
+# Settings whose number value is a TCP/UDP port (valid range 1-65535).
+_PORT_KEYS = {"tcp_port", "udp_port"}
+# Settings whose string value must be an IPv4 address.
+_IP_KEYS = {"dns1", "dns2", "ipv4_network", "ipv4_netmask"}
+# ocserv's only accepted rekey-method values (see the catalogue entry).
+_REKEY_METHODS = {"ssl", "new-tunnel"}
+_INT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+def _validate_setting_value(key: str, raw_value: str, value_type: str) -> str:
+    """Validate a new setting value and return the normalized value to store.
+
+    Raises ValueError on bad input; the caller turns it into a 400, so
+    an invalid value never reaches the database (reporting success)
+    or ocserv.conf (breaking ocserv on the next reload).
+
+    - number: an integer; tcp/udp ports must be 1-65535, every other
+      number must be >= 0 (idle-timeout 0 = disabled is legitimate).
+      No upper bound otherwise: rekey-time 172800 must stay valid.
+    - boolean: only true/false (case-insensitive), stored lowercase.
+    - string: one token with no whitespace, quotes, '#', or control
+      characters — or one token wrapped in a single pair of double
+      quotes (the installed tls-priorities value is quoted). IP-shaped
+      settings must be a valid IPv4 address, and rekey_method must be
+      one of ocserv's accepted methods.
+    """
+    value = raw_value.strip()
+    if value_type == "number":
+        if not _INT_RE.match(value):
+            raise ValueError(f"مقدار {key} باید عدد صحیح باشد")
+        number = int(value)
+        if key in _PORT_KEYS:
+            if not 1 <= number <= 65535:
+                raise ValueError(f"پورت {key} باید بین 1 و 65535 باشد")
+        elif number < 0:
+            raise ValueError(f"مقدار {key} نمی‌تواند منفی باشد")
+        return str(number)
+    if value_type == "boolean":
+        lowered = value.lower()
+        if lowered not in ("true", "false"):
+            raise ValueError(f"مقدار {key} باید true یا false باشد")
+        return lowered
+    # string (and any unknown value_type: same single-token rule)
+    if not value or any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise ValueError(f"مقدار {key} نامعتبر است")
+    token = value
+    if token.startswith('"'):
+        if not (len(token) >= 2 and token.endswith('"') and token.count('"') == 2):
+            raise ValueError(f"مقدار {key} نامعتبر است")
+        token = token[1:-1]
+    if (not token or any(ch.isspace() for ch in token)
+            or '"' in token or "'" in token or "#" in token):
+        raise ValueError(f"مقدار {key} نامعتبر است")
+    if key in _IP_KEYS:
+        try:
+            ipaddress.IPv4Address(token)
+        except ValueError:
+            raise ValueError(f"مقدار {key} باید یک آدرس IPv4 معتبر باشد")
+    if key == "rekey_method" and token not in _REKEY_METHODS:
+        raise ValueError("روش تعویض کلید باید ssl یا new-tunnel باشد")
+    return value
 
 
 def _replace_nth_config_line(lines: List[str], key: str, occurrence: int, value: str) -> Tuple[List[str], bool]:
@@ -207,23 +272,40 @@ async def update_setting(
 
     تنظیم در دیتابیس و فایل کانفیگ OCServ اعمال می‌شود
     """
+    # Unknown keys are not creatable: only catalogue settings exist, so
+    # an arbitrary key must never reach the database or ocserv.conf
+    # (it used to be stored and appended as "<key> = <value>").
+    default = DEFAULT_SETTINGS.get(key)
+    if default is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="تنظیم یافت نشد"
+        )
+
+    # Validate before writing anything: a bad value must never land in
+    # the DB (reporting success) while breaking ocserv on reload.
+    try:
+        new_value = _validate_setting_value(
+            key, setting_data.value, default.get("value_type", "string")
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
     # Get or create setting in database
     result = await db.execute(
         select(SystemSettings).where(SystemSettings.key == key)
     )
     setting = result.scalar_one_or_none()
 
-    default = DEFAULT_SETTINGS.get(key, {
-        "description": "",
-        "category": "general"
-    })
-
     if setting:
-        setting.value = setting_data.value
+        setting.value = new_value
     else:
         setting = SystemSettings(
             key=key,
-            value=setting_data.value,
+            value=new_value,
             description=default.get("description", ""),
             category=default.get("category", "general")
         )
@@ -239,9 +321,9 @@ async def update_setting(
     if config_key:
         occurrence = default.get("config_occurrence")
         if occurrence is not None:
-            success = await _update_config_occurrence(config_key, occurrence, setting_data.value)
+            success = await _update_config_occurrence(config_key, occurrence, new_value)
         else:
-            success = await ocserv_service.update_config(config_key, setting_data.value)
+            success = await ocserv_service.update_config(config_key, new_value)
         if not success:
             # The DB row is saved, but the OCServ config file was NOT
             # updated: report the failure instead of returning success
