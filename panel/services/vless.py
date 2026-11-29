@@ -7,6 +7,7 @@ VLESS Service
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import secrets
 import string
 import urllib.parse
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -23,21 +25,45 @@ from services._common import run_sudo_shim
 logger = logging.getLogger(__name__)
 
 # نام‌های نمایشی در لینک vless:// (هر خروجی یک نام جدا دارد)
+# «ca» همان خروجی قبلی Proton است (کانادا) که برای یکدستی با اسم کشورها
+# تغییر نام داده شد؛ «direct» و «warp» نوع خروجی‌اند، نه کشور، و همان مانده‌اند.
 EGRESS_NAMES = {
     "direct": "GHOST-VLESS-DIRECT",
     "warp": "GHOST-VLESS-WARP",
-    "proton": "GHOST-VLESS-PROTON",
+    "ca": "GHOST-VLESS-CA",
+    "jp": "GHOST-VLESS-JP",
+    "mx": "GHOST-VLESS-MX",
+    "nl": "GHOST-VLESS-NL",
+    "us": "GHOST-VLESS-US",
+    "sg": "GHOST-VLESS-SG",
 }
 
 # برچسب فارسی هر خروجی برای UI
 EGRESS_LABELS_FA = {
     "direct": "مستقیم",
     "warp": "وارپ",
-    "proton": "پروتون",
+    "ca": "کانادا",
+    "jp": "ژاپن",
+    "mx": "مکزیک",
+    "nl": "هلند",
+    "us": "آمریکا",
+    "sg": "سنگاپور",
 }
 
-# ترتیب نمایش خروجی‌ها در UI و پورتال
-EGRESS_ORDER = ("direct", "warp", "proton")
+# توضیح فارسی هر خروجی برای پورتال
+EGRESS_DESCS_FA = {
+    "direct": "خروجی مستقیم از سرور",
+    "warp": "خروجی از طریق Cloudflare WARP",
+    "ca": "خروجی از طریق Proton VPN (کانادا)",
+    "jp": "خروجی از طریق Proton VPN (ژاپن)",
+    "mx": "خروجی از طریق Proton VPN (مکزیک)",
+    "nl": "خروجی از طریق Proton VPN (هلند)",
+    "us": "خروجی از طریق Proton VPN (آمریکا)",
+    "sg": "خروجی از طریق Proton VPN (سنگاپور)",
+}
+
+# ترتیب نمایش خروجی‌ها در UI و پورتال — تک‌منبع حقیقت برای ترتیب خروجی‌ها.
+EGRESS_ORDER = ("direct", "warp", "ca", "jp", "mx", "nl", "us", "sg")
 
 # مسیر shim همگام‌سازی Xray (روی هاست با sudo و به‌عنوان root اجرا می‌شود)
 XRAY_SYNC_SHIM = os.path.join(settings.PANEL_PATH, "bin", "xray-sync")
@@ -90,6 +116,19 @@ def is_configured() -> bool:
     return load_public_params() is not None
 
 
+def egress_tags() -> dict:
+    """tag هر خروجی در Xray (از vless_public.json)؛ خالی اگر پیکربندی نشده باشد."""
+    params = load_public_params()
+    if params is None:
+        return {}
+    tags = {}
+    for egress, inbound in (params.get("inbounds") or {}).items():
+        tag = (inbound or {}).get("tag")
+        if tag:
+            tags[egress] = tag
+    return tags
+
+
 def build_vless_link(user_uuid: str, egress: str) -> Optional[str]:
     """ساخت لینک vless:// برای یک کاربر و یک خروجی مشخص."""
     params = load_public_params()
@@ -117,13 +156,137 @@ def build_vless_link(user_uuid: str, egress: str) -> Optional[str]:
 
 
 def build_all_links(user_uuid: str) -> dict:
-    """هر سه لینک خروجی برای یک کاربر (فقط خروجی‌های پیکربندی‌شده)."""
+    """همه لینک‌های خروجی برای یک کاربر (فقط خروجی‌های پیکربندی‌شده، به ترتیب EGRESS_ORDER)."""
     links = {}
     for egress in EGRESS_ORDER:
         link = build_vless_link(user_uuid, egress)
         if link:
             links[egress] = link
     return links
+
+
+def build_subscription(user_uuid: str) -> Optional[str]:
+    """
+    بدنه لینک سابسکریپشن: همه لینک‌های خروجی، هر کدام در یک خط،
+    به‌صورت base64 (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray).
+    اگر لینکی ساخته نشد، None برمی‌گردد.
+    """
+    links = build_all_links(user_uuid)
+    if not links:
+        return None
+    body = "\n".join(links[egress] for egress in EGRESS_ORDER if egress in links) + "\n"
+    return base64.b64encode(body.encode("utf-8")).decode("ascii")
+
+
+def format_bytes(num) -> str:
+    """قالب‌بندی بایت به B/KB/MB/GB/TB (دو رقم اعشار، بدون صفر اضافی)."""
+    value = float(max(0, int(num or 0)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} B"
+            text = f"{value:.2f}".rstrip("0").rstrip(".")
+            return f"{text} {unit}"
+        value /= 1024
+    return f"{value:.2f} TB"
+
+
+def format_remaining_time(delta) -> str:
+    """قالب‌بندی زمان باقی‌مانده تا انقضا (روز/ساعت/دقیقه)."""
+    total_seconds = int(delta.total_seconds())
+    if total_seconds <= 0:
+        return "منقضی شده"
+    days, rem = divmod(total_seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    if days > 0:
+        return f"{days} روز" + (f" و {hours} ساعت" if hours else "")
+    if hours > 0:
+        minutes = rem // 60
+        return f"{hours} ساعت" + (f" و {minutes} دقیقه" if minutes else "")
+    return f"{max(1, rem // 60)} دقیقه"
+
+
+def quota_summary(user) -> dict:
+    """
+    خلاصه حجم و زمان باقی‌مانده کاربر برای نمایش در پورتال و پنل.
+    فقط از فیلدهای موجود User استفاده می‌شود (max_traffic، used_traffic،
+    expire_date)؛ هیچ تغییری در دیتابیس نمی‌دهد.
+    """
+    remaining = user.traffic_remaining  # -1 یعنی نامحدود
+    if remaining is None or remaining < 0:
+        remaining_bytes = None
+        remaining_text = "نامحدود"
+    else:
+        remaining_bytes = int(remaining)
+        remaining_text = format_bytes(remaining_bytes)
+
+    if user.expire_date is None:
+        expire_text = "بدون انقضا"
+        expired = False
+        days_remaining = -1
+    else:
+        expired = bool(user.is_expired)
+        days_remaining = user.days_remaining
+        if expired:
+            expire_text = "منقضی شده"
+        else:
+            expire_text = format_remaining_time(user.expire_date - datetime.now())
+
+    return {
+        "remaining_bytes": remaining_bytes,
+        "remaining_text": remaining_text,
+        "unlimited": remaining_bytes is None,
+        "expire_text": expire_text,
+        "expired": expired,
+        "days_remaining": days_remaining,
+        "used_traffic": int(user.used_traffic or 0),
+        "max_traffic": int(user.max_traffic or 0),
+    }
+
+
+async def get_userinfo_values(session, user) -> tuple:
+    """
+    مقادیر هدر Subscription-Userinfo برای یک کاربر:
+    (upload, download, total, expire).
+
+    تفکیک آپلود/دانلود از مجموع ردیف‌های ConnectionLog می‌آید
+    (traffic_in = آپلود کاربر، traffic_out = دانلود کاربر — همان قراردادی
+    که داشبورد در /stats استفاده می‌کند). اگر هیچ ردیف لاگی نباشد ولی
+    used_traffic بزرگ‌تر از صفر باشد، همه used_traffic به‌عنوان دانلود
+    گزارش می‌شود و آپلود صفر است (fallback).
+
+    total همان max_traffic است (0 یعنی نامحدود) و expire تاریخ انقضا به‌صورت
+    Unix timestamp است (0 یعنی بدون انقضا). تاریخ ذخیره‌شده naive و به وقت
+    سرور (UTC) است، پس برای timestamp به‌عنوان UTC خوانده می‌شود.
+    """
+    from sqlalchemy import func, select
+
+    from models.connection_log import ConnectionLog
+
+    result = await session.execute(
+        select(
+            func.coalesce(func.sum(ConnectionLog.traffic_in), 0),
+            func.coalesce(func.sum(ConnectionLog.traffic_out), 0),
+        ).where(ConnectionLog.user_id == user.id)
+    )
+    up, down = result.one()
+    up, down = int(up or 0), int(down or 0)
+    if up == 0 and down == 0 and (user.used_traffic or 0) > 0:
+        down = int(user.used_traffic)
+
+    total = int(user.max_traffic or 0)
+    expire = 0
+    if user.expire_date is not None:
+        expire = int(user.expire_date.replace(tzinfo=timezone.utc).timestamp())
+    return up, down, total, expire
+
+
+def subscription_userinfo_header(upload: int, download: int, total: int, expire: int) -> str:
+    """ساخت مقدار هدر Subscription-Userinfo."""
+    return (
+        f"upload={int(upload)}; download={int(download)}; "
+        f"total={int(total)}; expire={int(expire)}"
+    )
 
 
 def make_qr_png(link: str) -> bytes:
@@ -143,8 +306,6 @@ def make_qr_png(link: str) -> bytes:
 
 def make_qr_data_url(link: str) -> str:
     """QR کد به‌صورت data URL (برای نمایش مستقیم در HTML)."""
-    import base64
-
     return "data:image/png;base64," + base64.b64encode(make_qr_png(link)).decode("ascii")
 
 

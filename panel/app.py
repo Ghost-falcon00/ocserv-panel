@@ -12,7 +12,7 @@ from pathlib import Path
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jose import JWTError, jwt
@@ -359,6 +359,7 @@ async def config_portal(request: Request, config_token: str):
         egress: vless_service.make_qr_data_url(link)
         for egress, link in links.items()
     }
+    subscription_url = str(request.base_url).rstrip("/") + f"/sub/{user.config_token}"
     return templates.TemplateResponse("portal.html", {
         "request": request,
         "username": user.username,
@@ -366,8 +367,52 @@ async def config_portal(request: Request, config_token: str):
         "links": links,
         "qr": qr,
         "labels": vless_service.EGRESS_LABELS_FA,
+        "descs": vless_service.EGRESS_DESCS_FA,
         "order": vless_service.EGRESS_ORDER,
+        "subscription_url": subscription_url,
+        "subscription_qr": vless_service.make_qr_data_url(subscription_url),
+        "quota": vless_service.quota_summary(user),
     })
+
+
+@app.get("/sub/{config_token}", response_class=PlainTextResponse)
+async def config_subscription(request: Request, config_token: str):
+    """
+    لینک سابسکریپشن عمومی کاربر — بدون لاگین، فقط با توکن غیرقابل حدس.
+
+    بدنه: همه لینک‌های VLESS کاربر، هر کدام در یک خط، به‌صورت base64
+    (فرمت استاندارد سابسکریپشن کلاینت‌های V2Ray).
+    هدر Subscription-Userinfo حجم مصرف‌شده (آپلود/دانلود)، سقف حجم و
+    تاریخ انقضا را می‌دهد تا کلاینت نمایشش دهد.
+
+    Host-agnostic است: هم از panel.darbedarbot.ir/sub/... و هم از
+    assets.darbedarbot.ir/sub/... (پروکسی nginx به همین uvicorn) سرو می‌شود.
+    توکن ناشناخته 404 می‌دهد. کاربری که VLESS ندارد یا غیرفعال است،
+    بدنه خالی (200) برمی‌گرداند — نه خطا — ولی هدر userinfo با مقادیر
+    واقعی‌اش همچنان فرستاده می‌شود تا کلاینت سقف و انقضا را ببیند.
+    """
+    async with async_session() as session:
+        result = await session.execute(
+            select(User).where(User.config_token == config_token)
+        )
+        user = result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(status_code=404, detail="لینک یافت نشد")
+        upload, download, total, expire = await vless_service.get_userinfo_values(
+            session, user
+        )
+
+    userinfo = vless_service.subscription_userinfo_header(upload, download, total, expire)
+    if not user.vless_enabled or not user.vless_uuid:
+        return PlainTextResponse(
+            content="",
+            headers={"Subscription-Userinfo": userinfo},
+        )
+    body = vless_service.build_subscription(user.vless_uuid)
+    return PlainTextResponse(
+        content=body or "",
+        headers={"Subscription-Userinfo": userinfo},
+    )
 
 
 # ========== Health Check ==========

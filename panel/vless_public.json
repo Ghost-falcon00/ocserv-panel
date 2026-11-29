@@ -4,8 +4,13 @@
   "fp": "chrome",
   "flow": "xtls-rprx-vision",
   "inbounds": {
-    "direct": {"port": 8444, "publicKey": "SzqODCQyB6op2QcUVTXPMOIzZFudxhcT3ACZukGlEyw", "shortId": "850e0c10"},
-    "warp": {"port": 8445, "publicKey": "YEPMTr08Fbz_Y6iXUiPLQpJMYz1UPyWg_CCnDwKMzEk", "shortId": "9feb01d4"},
-    "proton": {"port": 8446, "publicKey": "NwyG0wQJIfgpwCUE6fGlvgE_PShxHqYw-_oQWNbfCTk", "shortId": "a52795de"}
+    "direct": {"tag": "vless-reality-vision", "port": 8444, "publicKey": "SzqODCQyB6op2QcUVTXPMOIzZFudxhcT3ACZukGlEyw", "shortId": "850e0c10"},
+    "warp": {"tag": "vless-reality-warp", "port": 8445, "publicKey": "YEPMTr08Fbz_Y6iXUiPLQpJMYz1UPyWg_CCnDwKMzEk", "shortId": "9feb01d4"},
+    "ca": {"tag": "vless-reality-proton", "port": 8446, "publicKey": "NwyG0wQJIfgpwCUE6fGlvgE_PShxHqYw-_oQWNbfCTk", "shortId": "a52795de"},
+    "jp": {"tag": "vless-reality-jp", "port": 8447, "publicKey": "kefHf-ELLgQpVLrby765cdexte-VOxnpQX-d_QTAs38", "shortId": "8031033e"},
+    "mx": {"tag": "vless-reality-mx", "port": 8448, "publicKey": "K2vrPhexIZ2OrX8GNXyjcN0LN4BopsSuTiWHpGS1_Bo", "shortId": "83f0bb0e"},
+    "nl": {"tag": "vless-reality-nl", "port": 8449, "publicKey": "FsY4ykx7n2qu2wjqD0BltnvAII4ZvzTYq05l2J9YtmY", "shortId": "69b47dff"},
+    "us": {"tag": "vless-reality-us", "port": 8450, "publicKey": "PEYVmBQVOwqIhP4TtsXkLlXauMZESfuglhuuxiwqVC4", "shortId": "5a5a62d8"},
+    "sg": {"tag": "vless-reality-sg", "port": 8451, "publicKey": "dslrMKk-WQ7yP3A3EgfBPvzR44i9Ew-H56I8aoMdfSA", "shortId": "1ce95405"}
   }
 }

@@ -182,6 +182,21 @@
                         </div>
                         <small class="form-hint">با این لینک، کاربر بدون ورود به پنل کانفیگش را می‌گیرد</small>
                     </div>
+                    <div class="form-group" id="vless-subscription-group" style="display: none;">
+                        <label for="vless-subscription">لینک سابسکریپشن</label>
+                        <div class="input-with-unit">
+                            <input type="text" id="vless-subscription" readonly dir="ltr">
+                            <button type="button" class="btn btn-secondary" onclick="copyVlessSubscription()">کپی</button>
+                        </div>
+                        <small class="form-hint">یک لینک برای همه کشورها — در کلاینت به‌عنوان سابسکریپشن اضافه می‌شود</small>
+                        <div style="text-align: center; margin-top: 10px;">
+                            <img id="vless-subscription-qr" class="vless-qr" src="" alt="QR سابسکریپشن" style="display: none;">
+                        </div>
+                    </div>
+                    <div class="form-group" id="vless-quota-group" style="display: none;">
+                        <label>حجم و زمان باقی‌مانده</label>
+                        <div id="vless-quota" class="text-muted" style="font-size:0.9rem;"></div>
+                    </div>
                 </div>
             </div>
 
@@ -511,8 +526,8 @@
     }
 
     // ========== VLESS ==========
-    const VLESS_EGRESS_LABELS = { direct: 'مستقیم', warp: 'وارپ', proton: 'پروتون' };
-    const VLESS_EGRESS_ORDER = ['direct', 'warp', 'proton'];
+    const VLESS_EGRESS_LABELS = { direct: 'مستقیم', warp: 'وارپ', ca: 'کانادا', jp: 'ژاپن', mx: 'مکزیک', nl: 'هلند', us: 'آمریکا', sg: 'سنگاپور' };
+    const VLESS_EGRESS_ORDER = ['direct', 'warp', 'ca', 'jp', 'mx', 'nl', 'us', 'sg'];
 
     function copyTextToClipboard(text, message) {
         const done = () => showToast(message || 'کپی شد', 'success');
@@ -563,19 +578,46 @@
         document.getElementById('vless-uuid').value = data.vless_uuid || '';
         document.getElementById('vless-portal').value = data.portal_url || '';
 
+        // Subscription link + QR + remaining volume/time (from the payload).
+        const subGroup = document.getElementById('vless-subscription-group');
+        const quotaGroup = document.getElementById('vless-quota-group');
+        if (data.subscription_url) {
+            document.getElementById('vless-subscription').value = data.subscription_url;
+            const subQr = document.getElementById('vless-subscription-qr');
+            if (data.subscription_qr) {
+                subQr.src = data.subscription_qr;
+                subQr.style.display = '';
+            } else {
+                subQr.style.display = 'none';
+            }
+            subGroup.style.display = '';
+        } else {
+            subGroup.style.display = 'none';
+        }
+        const quota = data.quota || {};
+        if (quota.remaining_text || quota.expire_text) {
+            document.getElementById('vless-quota').textContent =
+                `حجم باقی‌مانده: ${quota.remaining_text || '—'} · زمان باقی‌مانده: ${quota.expire_text || '—'}`;
+            quotaGroup.style.display = '';
+        } else {
+            quotaGroup.style.display = 'none';
+        }
+
+        const labels = data.labels || VLESS_EGRESS_LABELS;
+        const order = data.order || VLESS_EGRESS_ORDER;
         const links = data.links || {};
         const qr = data.qr || {};
         if (Object.keys(links).length === 0) {
             linksBox.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">لینکی ساخته نشد.</p>';
             return;
         }
-        linksBox.innerHTML = VLESS_EGRESS_ORDER
+        linksBox.innerHTML = order
             .filter(e => links[e])
             .map(e => `
             <div class="vless-link-row">
                 <div class="vless-link-head">
-                    <span class="vless-egress">VLESS — ${escapeHtml(VLESS_EGRESS_LABELS[e] || e)}</span>
-                    ${qr[e] ? `<img class="vless-qr" src="${escapeHtml(qr[e])}" alt="QR ${escapeHtml(VLESS_EGRESS_LABELS[e] || e)}">` : ''}
+                    <span class="vless-egress">VLESS — ${escapeHtml(labels[e] || e)}</span>
+                    ${qr[e] ? `<img class="vless-qr" src="${escapeHtml(qr[e])}" alt="QR ${escapeHtml(labels[e] || e)}">` : ''}
                 </div>
                 <div class="input-with-unit">
                     <input type="text" readonly dir="ltr" value="${escapeHtml(links[e])}">
@@ -631,6 +673,11 @@
     function copyVlessPortal() {
         const input = document.getElementById('vless-portal');
         if (input && input.value) copyTextToClipboard(input.value, 'لینک پورتال کپی شد');
+    }
+
+    function copyVlessSubscription() {
+        const input = document.getElementById('vless-subscription');
+        if (input && input.value) copyTextToClipboard(input.value, 'لینک سابسکریپشن کپی شد');
     }
 
     function closeModal() {

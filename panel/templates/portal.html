@@ -64,6 +64,35 @@
             margin-bottom: 14px;
             min-width: 0;
         }
+        .sub-card {
+            border-color: #00e5a0;
+        }
+        .quota-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 18px;
+        }
+        .quota-box {
+            background: #101a14;
+            border: 1px solid #1e3a2c;
+            border-radius: 12px;
+            padding: 12px 14px;
+            text-align: center;
+        }
+        .quota-box .quota-label {
+            font-size: 0.78rem;
+            color: #9db8a9;
+            margin-bottom: 4px;
+        }
+        .quota-box .quota-value {
+            font-size: 1.05rem;
+            font-weight: bold;
+            color: #00e5a0;
+        }
+        .quota-box .quota-value.expired {
+            color: #ff6b6b;
+        }
         .egress-card h2 {
             font-size: 1.05rem;
             color: #00e5a0;
@@ -173,6 +202,19 @@
             می‌ماند؛ این صفحه فقط برای دانلود کانفیگ است.
         </div>
 
+        {% if quota %}
+        <div class="quota-grid">
+            <div class="quota-box">
+                <div class="quota-label">حجم باقی‌مانده</div>
+                <div class="quota-value">{{ quota.remaining_text }}</div>
+            </div>
+            <div class="quota-box">
+                <div class="quota-label">زمان باقی‌مانده</div>
+                <div class="quota-value{% if quota.expired %} expired{% endif %}">{{ quota.expire_text }}</div>
+            </div>
+        </div>
+        {% endif %}
+
         {% if not configured %}
         <div class="portal-empty">
             VLESS هنوز روی سرور پیکربندی نشده است.<br>
@@ -184,15 +226,26 @@
             لطفاً با ادمین تماس بگیرید.
         </div>
         {% else %}
+        <div class="egress-card sub-card">
+            <h2>لینک سابسکریپشن</h2>
+            <div class="egress-desc">
+                یک لینک برای همه کشورها — در v2rayNG یا کلاینت‌های VLESS به‌عنوان
+                سابسکریپشن اضافه کنید تا همه کانفیگ‌ها یکجا بیایند و حجم و زمان
+                باقی‌مانده را هم نشان دهد.
+            </div>
+            <div class="qr-wrap">
+                <img src="{{ subscription_qr }}" alt="QR کد سابسکریپشن">
+            </div>
+            <div class="link-box">
+                <input type="text" readonly value="{{ subscription_url }}" id="link-subscription" aria-label="لینک سابسکریپشن">
+                <button class="copy-btn" type="button" data-copy-target="link-subscription">کپی</button>
+            </div>
+        </div>
         {% for egress in order %}
         {% if egress in links %}
         <div class="egress-card">
             <h2>VLESS — {{ labels[egress] }}</h2>
-            <div class="egress-desc">
-                {% if egress == 'direct' %}خروجی مستقیم از سرور{% endif %}
-                {% if egress == 'warp' %}خروجی از طریق Cloudflare WARP{% endif %}
-                {% if egress == 'proton' %}خروجی از طریق Proton VPN (کانادا){% endif %}
-            </div>
+            <div class="egress-desc">{{ descs[egress] }}</div>
             <div class="qr-wrap">
                 <img src="{{ qr[egress] }}" alt="QR کد {{ labels[egress] }}">
             </div>

@@ -15,7 +15,7 @@ default was the hardcoded "/home/botdev/ocserv-panel".)
   1. خواندن (username, vless_uuid) کاربران دارای vless_enabled=1
      از SQLite پنل (فقط خواندنی، با retry برای قفل دیتابیس).
   2. بارگذاری /usr/local/etc/xray/config.json و جایگزینی لیست clients
-     هر سه inbound با VLESS (بر اساس tag) با همان کاربران.
+     همه inbound های VLESS (بر اساس tag در vless_public.json) با همان کاربران.
   3. نوشتن کانفیگ جدید در فایل موقت، تست با `xray -test`، و فقط بعد
      از تست موفق: بکاپ کانفیگ قبلی (نگه‌داشتن ۳ نسخه آخر) + جایگزینی
      اتمیک (tmp + rename) + `systemctl restart xray`.
@@ -42,13 +42,29 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# سه inbound با VLESS روی هاست (هر کدام کلید Reality و shortId خودش را دارد؛
-# فقط tag برای پیدا کردنشان استفاده می‌شود — مقادیر خصوصی اینجا خوانده نمی‌شوند).
-VLESS_INBOUND_TAGS = (
-    "vless-reality-vision",   # direct — 8444
-    "vless-reality-warp",     # warp — 8445
-    "vless-reality-proton",   # proton — 8446
-)
+# خروجی‌های VLESS از vless_public.json خوانده می‌شوند (تک‌منبع حقیقت)؛
+# هر خروجی یک tag دارد که inbound متناظر در کانفیگ Xray را مشخص می‌کند.
+# مقادیر خصوصی (کلید Reality) اینجا خوانده نمی‌شوند — فقط tag لازم است.
+def vless_public_path() -> Path:
+    panel_path = os.environ.get("PANEL_PATH", str(PANEL_ROOT))
+    return Path(panel_path) / "panel" / "vless_public.json"
+
+
+def load_vless_tags() -> dict:
+    """{tag: egress} از vless_public.json — تک‌منبع حقیقت خروجی‌ها."""
+    path = vless_public_path()
+    if not path.exists():
+        raise FileNotFoundError(f"VLESS public params not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    inbounds = data.get("inbounds") or {}
+    tags = {}
+    for egress, inbound in inbounds.items():
+        tag = (inbound or {}).get("tag")
+        if tag:
+            tags[tag] = egress
+    if not tags:
+        raise RuntimeError(f"no VLESS inbound tags in {path}")
+    return tags
 
 XRAY_CONFIG = Path("/usr/local/etc/xray/config.json")
 XRAY_BIN = shutil.which("xray") or "/usr/local/bin/xray"
@@ -125,6 +141,7 @@ def run(cmd: list, what: str) -> str:
 def main() -> int:
     try:
         users = load_vless_users(panel_db_path())
+        vless_tags = load_vless_tags()
     except Exception as e:
         _error(str(e))
         return 1
@@ -147,7 +164,7 @@ def main() -> int:
     found = []
     for inbound in inbounds:
         tag = inbound.get("tag")
-        if tag in VLESS_INBOUND_TAGS:
+        if tag in vless_tags:
             settings = inbound.setdefault("settings", {})
             # شکل هر client دقیقاً همان چیزی است که inbound ها دارند،
             # به‌علاوه email (نام کاربر): Xray آن را در access log
@@ -160,7 +177,7 @@ def main() -> int:
             ]
             found.append(tag)
 
-    missing = [t for t in VLESS_INBOUND_TAGS if t not in found]
+    missing = [t for t in vless_tags if t not in found]
     if missing:
         _error("VLESS inbounds missing from config: " + ", ".join(missing))
         return 1

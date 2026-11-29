@@ -17,7 +17,8 @@ from services import vless as vless_service
 
 router = APIRouter(prefix="/api/users", tags=["VLESS"])
 
-VALID_EGRESS = ("direct", "warp", "proton")
+# خروجی‌های معتبر — تک‌منبع حقیقت EGRESS_ORDER در services/vless.py است.
+VALID_EGRESS = vless_service.EGRESS_ORDER
 
 
 class VlessToggle(BaseModel):
@@ -32,12 +33,20 @@ def _portal_url(request: Request, user: User) -> str | None:
     return str(request.base_url).rstrip("/") + f"/c/{user.config_token}"
 
 
+def _subscription_url(request: Request, user: User) -> str | None:
+    """لینک عمومی سابسکریپشن کاربر (host-agnostic — از همان هاستی که پنل روی آن است)."""
+    if not user.config_token:
+        return None
+    return str(request.base_url).rstrip("/") + f"/sub/{user.config_token}"
+
+
 def _vless_payload(request: Request, user: User, sync: dict | None = None) -> dict:
     """پاسخ استاندارد وضعیت VLESS یک کاربر."""
     links = (
         vless_service.build_all_links(user.vless_uuid)
         if user.vless_uuid else {}
     )
+    subscription_url = _subscription_url(request, user)
     payload = {
         "user_id": user.id,
         "username": user.username,
@@ -45,6 +54,18 @@ def _vless_payload(request: Request, user: User, sync: dict | None = None) -> di
         "vless_uuid": user.vless_uuid,
         "config_token": user.config_token,
         "portal_url": _portal_url(request, user),
+        "subscription_url": subscription_url,
+        # QR لینک سابسکریپشن (برای نمایش در پنل و پورتال).
+        "subscription_qr": (
+            vless_service.make_qr_data_url(subscription_url)
+            if subscription_url else None
+        ),
+        # حجم و زمان باقی‌مانده (فقط از فیلدهای موجود User).
+        "quota": vless_service.quota_summary(user),
+        # برچسب‌ها و ترتیب خروجی‌ها از تک‌منبع حقیقت می‌آیند تا UI
+        # چیزی را hardcode نکند.
+        "labels": dict(vless_service.EGRESS_LABELS_FA),
+        "order": list(vless_service.EGRESS_ORDER),
         "configured": vless_service.is_configured(),
         "links": links,
         # QR data URLs ride along so POST responses (toggle/regenerate)
@@ -72,7 +93,7 @@ async def get_user_vless(
     current_admin: Admin = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
-    """دریافت لینک‌های VLESS کاربر (هر سه خروجی + لینک پورتال + QR)."""
+    """دریافت لینک‌های VLESS کاربر (همه خروجی‌ها + لینک پورتال + لینک سابسکریپشن + QR)."""
     user = await get_user_or_404(db, user_id)
     return _vless_payload(request, user)
 
@@ -155,7 +176,7 @@ async def regenerate_user_token(
 @router.get("/{user_id}/vless-qr")
 async def get_user_vless_qr(
     user_id: int,
-    egress: str = Query("direct", description="خروجی: direct / warp / proton"),
+    egress: str = Query("direct", description="خروجی VLESS"),
     current_admin: Admin = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db)
 ):
@@ -163,7 +184,7 @@ async def get_user_vless_qr(
     if egress not in VALID_EGRESS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="خروجی نامعتبر است (direct / warp / proton)"
+            detail="خروجی نامعتبر است (" + " / ".join(VALID_EGRESS) + ")"
         )
     user = await get_user_or_404(db, user_id)
     if not user.vless_uuid:
