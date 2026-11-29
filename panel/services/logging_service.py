@@ -7,7 +7,7 @@ import logging
 import subprocess
 from pathlib import Path
 from config import settings
-from services._common import rotating_file_handler, MAX_BYTES, BACKUP_COUNT
+from services._common import rotating_file_handler, MAX_LOG_BYTES as MAX_BYTES, LOG_BACKUP_COUNT as BACKUP_COUNT
 
 # Log directory - use the correct path from settings
 LOG_DIR = settings.log_dir
