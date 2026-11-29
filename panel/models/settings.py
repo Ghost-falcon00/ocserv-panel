@@ -59,18 +59,27 @@ DEFAULT_SETTINGS = {
         "config_key": "ipv4-netmask",
         "value_type": "string"
     },
+    # NOTE (dns): install.sh writes FOUR "dns =" lines (1.1.1.1, 1.0.0.1,
+    # 8.8.8.8, 8.8.4.4), and update_config() rewrites EVERY line sharing
+    # a config_key — so dns1/dns2 must not share a bare "dns" key.
+    # Each addresses one occurrence instead: dns1 -> occurrence 0
+    # (1.1.1.1) and dns2 -> occurrence 2 (8.8.8.8), the lines whose
+    # values equal the catalogue defaults; occurrences 1 and 3
+    # (1.0.0.1, 8.8.4.4, the secondaries of each pair) are untouched.
     "dns1": {
         "value": "1.1.1.1",
         "description": "DNS اول - پیشنهاد: 1.1.1.1 (کلودفلر - سریع‌ترین)",
         "category": "network",
         "config_key": "dns",
+        "config_occurrence": 0,
         "value_type": "string"
     },
     "dns2": {
-        "value": "8.8.8.8", 
+        "value": "8.8.8.8",
         "description": "DNS دوم - پیشنهاد: 8.8.8.8 (گوگل)",
         "category": "network",
         "config_key": "dns",
+        "config_occurrence": 2,
         "value_type": "string"
     },
     "tunnel_all_dns": {

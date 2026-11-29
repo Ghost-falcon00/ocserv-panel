@@ -3,7 +3,10 @@ Settings API
 API تنظیمات OCServ
 """
 
-from typing import Optional, List, Dict
+import logging
+from typing import Optional, List, Dict, Tuple
+
+import aiofiles
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -14,6 +17,8 @@ from models.admin import Admin
 from models.settings import SystemSettings, DEFAULT_SETTINGS
 from services.ocserv import ocserv_service
 from api.auth import get_current_admin
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
@@ -76,6 +81,53 @@ def _control_response(success: bool, ok_message: str, error_detail: str) -> Serv
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail=error_detail
     )
+
+
+def _replace_nth_config_line(lines: List[str], key: str, occurrence: int, value: str) -> Tuple[List[str], bool]:
+    """Replace only the Nth line whose key token is ``key``.
+
+    ocserv.conf repeats some keys (``dns`` appears four times in the
+    installed config), and ``update_config`` rewrites EVERY matching
+    line, so a setting that addresses one repeated line must go through
+    here instead: only the ``occurrence``-th match (0-based) is
+    replaced, every other line is kept byte-for-byte. Matching reuses
+    ``ocserv_service._config_key_of``, so comment lines and keys that
+    merely start with ``key`` never match. If the occurrence does not
+    exist, the line is appended (same fallback as ``update_config``).
+
+    Returns ``(new_lines, replaced)``; ``replaced`` is False only when
+    the line was appended because the occurrence was missing.
+    """
+    count = 0
+    replaced = False
+    new_lines = []
+    for line in lines:
+        if ocserv_service._config_key_of(line) == key:
+            if count == occurrence:
+                new_lines.append(f"{key} = {value}\n")
+                replaced = True
+            else:
+                new_lines.append(line)
+            count += 1
+        else:
+            new_lines.append(line)
+    if not replaced:
+        new_lines.append(f"{key} = {value}\n")
+    return new_lines, replaced
+
+
+async def _update_config_occurrence(key: str, occurrence: int, value: str) -> bool:
+    """Write ``value`` to only the Nth ``key`` line of ocserv.conf."""
+    try:
+        async with aiofiles.open(ocserv_service.config_file, 'r') as f:
+            lines = await f.readlines()
+        new_lines, _ = _replace_nth_config_line(lines, key, occurrence, value)
+        async with aiofiles.open(ocserv_service.config_file, 'w') as f:
+            await f.writelines(new_lines)
+        return True
+    except Exception as e:
+        logger.error(f"Error updating config occurrence: {e}")
+        return False
 
 
 # ========== Endpoints ==========
@@ -179,10 +231,17 @@ async def update_setting(
 
     await db.commit()
 
-    # Update OCServ config file using the correct config_key
+    # Update OCServ config file using the correct config_key.
+    # A setting with config_occurrence addresses one repeated line
+    # (dns1/dns2 share the "dns" key): only that occurrence is
+    # rewritten, the other dns lines are left untouched.
     config_key = default.get("config_key", key)
     if config_key:
-        success = await ocserv_service.update_config(config_key, setting_data.value)
+        occurrence = default.get("config_occurrence")
+        if occurrence is not None:
+            success = await _update_config_occurrence(config_key, occurrence, setting_data.value)
+        else:
+            success = await ocserv_service.update_config(config_key, setting_data.value)
         if not success:
             # The DB row is saved, but the OCServ config file was NOT
             # updated: report the failure instead of returning success
@@ -259,3 +318,4 @@ async def get_ocserv_config(
     """دریافت تنظیمات فایل کانفیگ OCServ"""
     config = await ocserv_service.get_config()
     return {"config": config}
+
