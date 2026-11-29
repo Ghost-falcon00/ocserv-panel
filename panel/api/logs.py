@@ -240,6 +240,13 @@ async def stream_logs(
             # Get appropriate logs
             logs = _read_logs(log_type, 50)
 
+            # If the file rotated/truncated, the count shrinks below
+            # what was already sent; reset so the stream resumes from
+            # the new head instead of stalling until the file regrows
+            # past the old count.
+            if len(logs) < last_count:
+                last_count = 0
+
             # Send new logs only
             if len(logs) > last_count:
                 new_logs = logs[last_count:]
