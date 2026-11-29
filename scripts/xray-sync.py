@@ -149,13 +149,13 @@ def main() -> int:
         return 1
 
     # نوشتن کانفیگ جدید در فایل موقت و تست آن، پیش از جایگزینی.
-    tmp_path = XRAY_CONFIG.with_suffix(".json.new")
+    tmp_path = XRAY_CONFIG.with_suffix(".tmp.json")
     try:
         tmp_path.write_text(
             json.dumps(config, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-        run([XRAY_BIN, "-test", "-config", str(tmp_path)], "xray -test")
+        run([XRAY_BIN, "-test", "-config", str(tmp_path), "-format", "json"], "xray -test")
     except Exception as e:
         try:
             tmp_path.unlink(missing_ok=True)
