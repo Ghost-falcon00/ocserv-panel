@@ -5,11 +5,13 @@ Blocking API
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional
 from services.blocking import blocking_service
 from api.auth import get_current_admin
+from api.common import ensure_success
 
 router = APIRouter(prefix="/api/blocking", tags=["blocking"])
+
+VALID_CATEGORIES = ["ads", "porn", "gambling", "malware", "social"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -22,14 +24,6 @@ class ToggleCategoryRequest(BaseModel):
 
 class DomainRequest(BaseModel):
     domain: str
-
-
-class BlockingStatus(BaseModel):
-    categories: dict
-    total_blocked: int
-    custom_domains: List[str]
-    whitelist: List[str]
-    last_update: Optional[str]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -45,46 +39,40 @@ async def get_blocking_status(admin = Depends(get_current_admin)):
 
 @router.post("/category/{category}")
 async def toggle_category(
-    category: str, 
+    category: str,
     request: ToggleCategoryRequest,
     admin = Depends(get_current_admin)
 ):
     """فعال/غیرفعال کردن یک دسته بلاک"""
-    valid_categories = ["ads", "porn", "gambling", "malware", "social"]
-    
-    if category not in valid_categories:
+    if category not in VALID_CATEGORIES:
         raise HTTPException(
-            status_code=400, 
-            detail=f"Invalid category. Valid: {valid_categories}"
+            status_code=400,
+            detail=f"Invalid category. Valid: {VALID_CATEGORIES}"
         )
-    
+
     success = await blocking_service.toggle_category(category, request.enabled)
-    
-    if success:
-        return {
-            "success": True,
-            "message": f"{'فعال' if request.enabled else 'غیرفعال'} شد: {category}",
-            "category": category,
-            "enabled": request.enabled
-        }
-    else:
-        raise HTTPException(status_code=500, detail="Failed to toggle category")
+
+    ensure_success(success, "Failed to toggle category")
+    return {
+        "success": True,
+        "message": f"{'فعال' if request.enabled else 'غیرفعال'} شد: {category}",
+        "category": category,
+        "enabled": request.enabled
+    }
 
 
 @router.post("/update")
 async def update_blocklists(admin = Depends(get_current_admin)):
     """بروزرسانی دستی بلاک‌لیست‌ها"""
     success = await blocking_service.update_blocklists()
-    
-    if success:
-        status = await blocking_service.get_status()
-        return {
-            "success": True,
-            "message": "بلاک‌لیست‌ها بروزرسانی شدند",
-            "total_blocked": status.get("total_blocked", 0)
-        }
-    else:
-        raise HTTPException(status_code=500, detail="Failed to update blocklists")
+
+    ensure_success(success, "Failed to update blocklists")
+    status = await blocking_service.get_status()
+    return {
+        "success": True,
+        "message": "بلاک‌لیست‌ها بروزرسانی شدند",
+        "total_blocked": status.get("total_blocked", 0)
+    }
 
 
 @router.post("/custom")
@@ -94,7 +82,7 @@ async def add_custom_domain(
 ):
     """اضافه کردن دامنه سفارشی به بلاک‌لیست"""
     success = await blocking_service.add_custom_domain(request.domain)
-    
+
     if success:
         return {
             "success": True,
@@ -114,7 +102,7 @@ async def remove_custom_domain(
 ):
     """حذف دامنه سفارشی از بلاک‌لیست"""
     success = await blocking_service.remove_custom_domain(domain)
-    
+
     if success:
         return {
             "success": True,
@@ -131,7 +119,7 @@ async def add_whitelist_domain(
 ):
     """اضافه کردن دامنه به لیست سفید (استثنا)"""
     success = await blocking_service.add_whitelist(request.domain)
-    
+
     if success:
         return {
             "success": True,
@@ -150,15 +138,19 @@ async def remove_whitelist_domain(
     admin = Depends(get_current_admin)
 ):
     """حذف دامنه از لیست سفید"""
+    # NOTE: BlockingService has no remove_whitelist() method, so this
+    # endpoint still manipulates blocking_service.settings directly
+    # (load / remove / save / update). A service method is Area 2's
+    # call — see MANIFEST.md. Behaviour is unchanged.
     await blocking_service.load_settings()
-    
+
     whitelist = blocking_service.settings.get("whitelist", [])
     if domain in whitelist:
         whitelist.remove(domain)
         await blocking_service.save_settings()
         await blocking_service.update_blocklists()
         return {"success": True, "message": f"دامنه {domain} از لیست سفید حذف شد"}
-    
+
     raise HTTPException(status_code=404, detail="Domain not found in whitelist")
 
 
@@ -170,11 +162,11 @@ async def search_blocked_domains(
     """جستجو در دامنه‌های بلاک شده"""
     if len(q) < 2:
         raise HTTPException(status_code=400, detail="Query must be at least 2 characters")
-    
+
     # Load blocklist if empty
     if not blocking_service.blocked_domains:
         await blocking_service.update_blocklists()
-    
+
     results = await blocking_service.search_blocked(q)
     return {
         "query": q,

@@ -3,12 +3,11 @@ Routes API
 مدیریت روت‌های VPN
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from typing import List, Literal, Optional
 import aiofiles
 import ipaddress
-import os
 import re
 from api.auth import get_current_admin
 from services.ocserv import ocserv_service
@@ -29,41 +28,41 @@ class RouteItem(BaseModel):
     type: Literal["route", "no-route"] = "route"  # route یا no-route
 
 
-class RouteListResponse(BaseModel):
-    routes: List[RouteItem]
-    no_routes: List[RouteItem]
-
-
 # ═══════════════════════════════════════════════════════════
 # Helper Functions
 # ═══════════════════════════════════════════════════════════
 
+# NOTE (Area 1 owns path centralization): this literal is intentionally
+# unchanged here — see MANIFEST.md "path literals for Area 1".
 OCSERV_CONFIG = "/etc/ocserv/ocserv.conf"
+
+# Note shown on every successful route write (add / remove / bulk).
+ROUTE_RESTART_NOTE = "برای اعمال تغییرات، سرور را restart کنید"
 
 
 async def read_current_routes() -> dict:
     """خواندن روت‌های فعلی از کانفیگ"""
     routes = []
     no_routes = []
-    
+
     try:
         async with aiofiles.open(OCSERV_CONFIG, 'r') as f:
             content = await f.read()
-            
+
             for line in content.split('\n'):
                 line = line.strip()
-                
+
                 if line.startswith('route = '):
                     value = line.replace('route = ', '').strip()
                     routes.append(parse_route(value, "route"))
-                    
+
                 elif line.startswith('no-route = '):
                     value = line.replace('no-route = ', '').strip()
                     no_routes.append(parse_route(value, "no-route"))
-    
+
     except FileNotFoundError:
         pass
-    
+
     return {"routes": routes, "no_routes": no_routes}
 
 
@@ -76,7 +75,7 @@ def parse_route(value: str, route_type: str) -> dict:
     netmask = None
     if len(parts) > 1:
         netmask = parts[1].strip() or None
-    
+
     return {
         "network": network,
         "netmask": netmask,
@@ -129,14 +128,14 @@ async def update_config_routes(routes: list, no_routes: list) -> bool:
     try:
         async with aiofiles.open(OCSERV_CONFIG, 'r') as f:
             lines = (await f.read()).split('\n')
-        
+
         # حذف روت‌های قبلی
         new_lines = [
-            line for line in lines 
-            if not line.strip().startswith('route = ') 
+            line for line in lines
+            if not line.strip().startswith('route = ')
             and not line.strip().startswith('no-route = ')
         ]
-        
+
         # اضافه کردن روت‌های جدید
         new_lines.append('')
         new_lines.append('# Routes')
@@ -147,12 +146,12 @@ async def update_config_routes(routes: list, no_routes: list) -> bool:
         new_lines.append('# No-Routes (bypass VPN)')
         for formatted in clean_no_routes:
             new_lines.append(f"no-route = {formatted}")
-        
+
         async with aiofiles.open(OCSERV_CONFIG, 'w') as f:
             await f.write('\n'.join(new_lines))
-        
+
         return True
-        
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -200,6 +199,29 @@ def validate_network(network: str) -> bool:
     return True
 
 
+def _normalize_route_item(route: RouteItem) -> dict:
+    """Strip a RouteItem and validate it; ValueError carries the network.
+
+    add_route and update_all_routes both did this strip + validate
+    inline, with different 400 messages — the callers still own their
+    own message, this only owns the shared strip/validate step.
+    """
+    network = route.network.strip()
+    netmask = route.netmask.strip() if route.netmask else None
+    if not validate_network(f"{network}/{netmask}" if netmask else network):
+        raise ValueError(network)
+    return {"network": network, "netmask": netmask, "type": route.type}
+
+
+def _route_response(message: str) -> dict:
+    """Standard success payload for a route write (add/remove/bulk)."""
+    return {
+        "success": True,
+        "message": message,
+        "note": ROUTE_RESTART_NOTE,
+    }
+
+
 # ═══════════════════════════════════════════════════════════
 # Endpoints
 # ═══════════════════════════════════════════════════════════
@@ -219,31 +241,21 @@ async def add_route(
     """اضافه کردن روت جدید"""
     # Normalize (strip) before validating and storing, so surrounding
     # whitespace can never reach the config file.
-    network = route.network.strip()
-    netmask = route.netmask.strip() if route.netmask else None
-    if not validate_network(f"{network}/{netmask}" if netmask else network):
+    try:
+        new_route = _normalize_route_item(route)
+    except ValueError:
         raise HTTPException(status_code=400, detail="Invalid network format")
 
     current = await read_current_routes()
 
-    new_route = {
-        "network": network,
-        "netmask": netmask,
-        "type": route.type
-    }
-    
     if route.type == "route":
         current["routes"].append(new_route)
     else:
         current["no_routes"].append(new_route)
-    
+
     await update_config_routes(current["routes"], current["no_routes"])
-    
-    return {
-        "success": True,
-        "message": f"روت {network} اضافه شد",
-        "note": "برای اعمال تغییرات، سرور را restart کنید"
-    }
+
+    return _route_response(f"روت {new_route['network']} اضافه شد")
 
 
 @router.delete("/route")
@@ -255,19 +267,15 @@ async def remove_route(
     """حذف یک روت"""
     network = network.strip()
     current = await read_current_routes()
-    
+
     if route_type == "route":
         current["routes"] = [r for r in current["routes"] if r["network"] != network]
     else:
         current["no_routes"] = [r for r in current["no_routes"] if r["network"] != network]
-    
+
     await update_config_routes(current["routes"], current["no_routes"])
-    
-    return {
-        "success": True,
-        "message": f"روت {network} حذف شد",
-        "note": "برای اعمال تغییرات، سرور را restart کنید"
-    }
+
+    return _route_response(f"روت {network} حذف شد")
 
 
 @router.put("/bulk")
@@ -278,38 +286,30 @@ async def update_all_routes(
     """بروزرسانی تمام روت‌ها یکجا"""
     route_list = []
     no_route_list = []
-    
-    for r in routes:
-        network = r.network.strip()
-        netmask = r.netmask.strip() if r.netmask else None
-        if not validate_network(f"{network}/{netmask}" if netmask else network):
-            raise HTTPException(status_code=400, detail=f"Invalid network: {network}")
 
-        route_dict = {
-            "network": network,
-            "netmask": netmask,
-            "type": r.type
-        }
-        
+    for r in routes:
+        try:
+            route_dict = _normalize_route_item(r)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid network: {e}")
+
         if r.type == "route":
             route_list.append(route_dict)
         else:
             no_route_list.append(route_dict)
-    
+
     await update_config_routes(route_list, no_route_list)
-    
-    return {
-        "success": True,
-        "message": f"تعداد {len(route_list)} route و {len(no_route_list)} no-route ذخیره شد",
-        "note": "برای اعمال تغییرات، سرور را restart کنید"
-    }
+
+    return _route_response(
+        f"تعداد {len(route_list)} route و {len(no_route_list)} no-route ذخیره شد"
+    )
 
 
 @router.post("/apply")
 async def apply_route_changes(admin = Depends(get_current_admin)):
     """اعمال تغییرات روت‌ها با restart سرور"""
     success = await ocserv_service.restart_service()
-    
+
     if success:
         return {
             "success": True,
@@ -367,7 +367,7 @@ IRAN_IP_RANGES = [
 async def apply_iran_preset(admin = Depends(get_current_admin)):
     """اعمال پریست IP های ایران (bypass VPN)"""
     current = await read_current_routes()
-    
+
     # اضافه کردن IP های ایران به no-route
     for ip_range in IRAN_IP_RANGES:
         parts = ip_range.split('/')
@@ -376,17 +376,17 @@ async def apply_iran_preset(admin = Depends(get_current_admin)):
             "netmask": parts[1] if len(parts) > 1 else None,
             "type": "no-route"
         }
-        
+
         # چک وجود نداشتن
         exists = any(
-            r["network"] == parts[0] 
+            r["network"] == parts[0]
             for r in current["no_routes"]
         )
         if not exists:
             current["no_routes"].append(new_route)
-    
+
     await update_config_routes(current["routes"], current["no_routes"])
-    
+
     return {
         "success": True,
         "message": f"تعداد {len(IRAN_IP_RANGES)} IP رنج ایرانی اضافه شد",

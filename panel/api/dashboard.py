@@ -4,7 +4,7 @@ API داشبورد
 """
 
 from datetime import datetime, date, timedelta
-from typing import List, Dict, Any
+from typing import List, Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy import select, func
@@ -17,6 +17,9 @@ from models.connection_log import ConnectionLog
 from models.system_metric import SystemMetric
 from services.ocserv import ocserv_service
 from services.system_monitor import monitor_service
+from services.traffic import traffic_service
+from services.quota import quota_service
+from services.xray_online import get_xray_online
 from api.auth import get_current_admin
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
@@ -64,6 +67,55 @@ class TrafficChartData(BaseModel):
     traffic_out: List[int]
 
 
+# ========== Helpers ==========
+# The "near a limit" rule (traffic >= 80%, expiry within 3 days) was
+# written twice — once in get_dashboard_stats (counting) and once in
+# get_alerts (listing). Both read the same predicates here, so the
+# thresholds can no longer drift apart. (services/quota.py has a third
+# copy of the same rule — Area 2's service; see MANIFEST.md.)
+
+NEAR_QUOTA_PERCENT = 80
+NEAR_EXPIRY_DAYS = 3
+
+
+async def _count_users(db: AsyncSession, *criteria) -> int:
+    """COUNT(users) with optional WHERE criteria, 0 when there are none."""
+    stmt = select(func.count(User.id))
+    if criteria:
+        stmt = stmt.where(*criteria)
+    result = await db.execute(stmt)
+    return result.scalar() or 0
+
+
+async def _active_users(db: AsyncSession) -> List[User]:
+    """All active users (the input of both the stats and alerts scans)."""
+    result = await db.execute(select(User).where(User.is_active == True))
+    return result.scalars().all()
+
+
+def _days_to_expiry(user: User, now: datetime) -> Optional[int]:
+    if not user.expire_date:
+        return None
+    return (user.expire_date - now).days
+
+
+def _is_near_expiry(user: User, now: datetime) -> bool:
+    days_left = _days_to_expiry(user, now)
+    return days_left is not None and 0 < days_left <= NEAR_EXPIRY_DAYS
+
+
+def _is_near_quota(user: User) -> bool:
+    return user.max_traffic > 0 and user.traffic_percent >= NEAR_QUOTA_PERCENT
+
+
+def _traffic_severity(traffic_percent: float) -> str:
+    return "critical" if traffic_percent >= 95 else "warning"
+
+
+def _expiry_severity(days_left: int) -> str:
+    return "critical" if days_left <= 1 else "warning"
+
+
 # ========== Endpoints ==========
 
 @router.get("/stats", response_model=DashboardStats)
@@ -73,62 +125,50 @@ async def get_dashboard_stats(
 ):
     """
     آمار کلی داشبورد
-    
+
     خلاصه وضعیت سیستم
     """
     # Users stats
-    total_users = await db.execute(select(func.count(User.id)))
-    total_users = total_users.scalar() or 0
-    
-    active_users = await db.execute(
-        select(func.count(User.id)).where(User.is_active == True)
-    )
-    active_users = active_users.scalar() or 0
-    
-    online_users = await db.execute(
-        select(func.count(User.id)).where(User.is_online == True)
-    )
-    online_users = online_users.scalar() or 0
-    
+    total_users = await _count_users(db)
+    active_users = await _count_users(db, User.is_active == True)
+    online_users = await _count_users(db, User.is_online == True)
+
     online_connections = await db.execute(
         select(func.sum(User.current_connections)).where(User.is_online == True)
     )
     online_connections = online_connections.scalar() or 0
-    
+
     # Traffic stats
     total_traffic = await db.execute(select(func.sum(User.used_traffic)))
     total_traffic = total_traffic.scalar() or 0
-    
+
     # Today's stats
     today = date.today()
     today_start = datetime.combine(today, datetime.min.time())
-    
+
     today_logs = await db.execute(
         select(ConnectionLog).where(ConnectionLog.connected_at >= today_start)
     )
     today_logs = today_logs.scalars().all()
     today_traffic = sum(log.traffic_in + log.traffic_out for log in today_logs)
     today_connections = len(today_logs)
-    
+
     # Users near limits
-    all_users = await db.execute(
-        select(User).where(User.is_active == True)
-    )
-    all_users = all_users.scalars().all()
-    
+    all_users = await _active_users(db)
+
     near_expiry = 0
     near_quota = 0
     now = datetime.now()
-    
+
     for user in all_users:
         # Check expiry (within 3 days)
-        if user.expire_date and 0 < (user.expire_date - now).days <= 3:
+        if _is_near_expiry(user, now):
             near_expiry += 1
-        
+
         # Check quota (above 80%)
-        if user.max_traffic > 0 and user.traffic_percent >= 80:
+        if _is_near_quota(user):
             near_quota += 1
-    
+
     return DashboardStats(
         total_users=total_users,
         active_users=active_users,
@@ -157,8 +197,6 @@ async def get_online_users(
     اضافه می‌شود. لاگ دسترسی شمارنده بایت هر کاربر ندارد، پس rx/tx
     برای VLESS صفر است (عدد ساخته نمی‌شود).
     """
-    from services.xray_online import get_xray_online
-
     ocserv_list = await ocserv_service.get_online_users()
     merged = list(ocserv_list)
     by_username = {}
@@ -209,10 +247,8 @@ async def get_live_traffic(
     ترافیک لحظه‌ای همه کاربران آنلاین
     با سرعت و اطلاعات اتصال
     """
-    from services.traffic import traffic_service
-    
     online_users = await ocserv_service.get_online_users()
-    
+
     # Group by username
     user_data = {}
     for conn in online_users:
@@ -226,21 +262,24 @@ async def get_live_traffic(
         user_data[username]['connections'].append(conn)
         if conn.get('client_ip'):
             user_data[username]['client_ips'].append(conn.get('client_ip'))
-    
+
     result = []
     for username, data in user_data.items():
         # Get traffic info
         traffic = await ocserv_service.get_user_traffic(username)
-        
+
         # Get speed from cache
+        # NOTE: reads traffic_service._last_traffic, a private cache.
+        # A public accessor belongs in services/traffic.py (Area 2);
+        # left as-is here so no service signature changes.
         last = traffic_service._last_traffic.get(username, {})
         rx_speed = last.get('rx_speed', 0) if last else 0
         tx_speed = last.get('tx_speed', 0) if last else 0
-        
+
         # Get user from DB
         user_result = await db.execute(select(User).where(User.username == username))
         user = user_result.scalar_one_or_none()
-        
+
         result.append({
             'username': username,
             'connections': len(data['connections']),
@@ -253,7 +292,7 @@ async def get_live_traffic(
             'max_traffic': user.max_traffic if user else 0,
             'connected_since': data['connections'][0].get('connected_at', '') if data['connections'] else ''
         })
-    
+
     return result
 
 
@@ -265,7 +304,7 @@ async def get_server_status(
     وضعیت سرور OCServ
     """
     status = await ocserv_service.get_status()
-    
+
     return ServerStatus(
         online=status.get("online", False),
         status=status.get("status", "unknown"),
@@ -284,7 +323,7 @@ async def get_system_resources(
     """
     # 1. Live Stats
     live = await monitor_service.get_latest_metrics()
-    
+
     # 2. History Stats (last 24h, downsampled if too many)
     cutoff = datetime.utcnow() - timedelta(hours=24)
     result = await db.execute(
@@ -293,7 +332,7 @@ async def get_system_resources(
         .order_by(SystemMetric.timestamp.asc())
     )
     metrics = result.scalars().all()
-    
+
     return {
         "live": live,
         "history": [m.to_dict() for m in metrics]
@@ -308,19 +347,19 @@ async def get_traffic_chart(
 ):
     """
     داده نمودار ترافیک
-    
+
     ترافیک ورودی و خروجی در چند روز گذشته
     """
     labels = []
     traffic_in = []
     traffic_out = []
     today = date.today()
-    
+
     for i in range(days - 1, -1, -1):
         day = today - timedelta(days=i)
         day_start = datetime.combine(day, datetime.min.time())
         day_end = datetime.combine(day, datetime.max.time())
-        
+
         result = await db.execute(
             select(ConnectionLog).where(
                 ConnectionLog.connected_at >= day_start,
@@ -328,11 +367,11 @@ async def get_traffic_chart(
             )
         )
         logs = result.scalars().all()
-        
+
         labels.append(day.strftime("%m/%d"))
         traffic_in.append(sum(log.traffic_in for log in logs))
         traffic_out.append(sum(log.traffic_out for log in logs))
-    
+
     return TrafficChartData(
         labels=labels,
         traffic_in=traffic_in,
@@ -355,19 +394,8 @@ async def get_recent_connections(
         .limit(limit)
     )
     logs = result.scalars().all()
-    
-    return [
-        {
-            "id": log.id,
-            "username": log.username,
-            "client_ip": log.client_ip,
-            "connected_at": log.connected_at.isoformat() if log.connected_at else None,
-            "disconnected_at": log.disconnected_at.isoformat() if log.disconnected_at else None,
-            "traffic": log.total_traffic,
-            "status": "online" if log.disconnected_at is None else "offline"
-        }
-        for log in logs
-    ]
+
+    return [log.to_dict() for log in logs]
 
 
 @router.get("/alerts")
@@ -377,35 +405,32 @@ async def get_alerts(
 ):
     """
     هشدارها
-    
+
     کاربران نزدیک به محدودیت
     """
     alerts = []
     now = datetime.now()
-    
-    result = await db.execute(
-        select(User).where(User.is_active == True)
-    )
-    users = result.scalars().all()
-    
+
+    users = await _active_users(db)
+
     for user in users:
         # Traffic warning
-        if user.max_traffic > 0 and user.traffic_percent >= 80:
+        if _is_near_quota(user):
             alerts.append({
                 "type": "traffic",
-                "severity": "warning" if user.traffic_percent < 95 else "critical",
+                "severity": _traffic_severity(user.traffic_percent),
                 "username": user.username,
                 "message": f"حجم مصرفی {user.traffic_percent:.1f}%",
                 "percent": user.traffic_percent
             })
-        
+
         # Expiry warning
-        if user.expire_date:
-            days_left = (user.expire_date - now).days
-            if 0 < days_left <= 3:
+        days_left = _days_to_expiry(user, now)
+        if days_left is not None:
+            if 0 < days_left <= NEAR_EXPIRY_DAYS:
                 alerts.append({
                     "type": "expiry",
-                    "severity": "warning" if days_left > 1 else "critical",
+                    "severity": _expiry_severity(days_left),
                     "username": user.username,
                     "message": f"{days_left} روز تا انقضا",
                     "days_left": days_left
@@ -418,7 +443,7 @@ async def get_alerts(
                     "message": "منقضی شده",
                     "days_left": 0
                 })
-    
+
     return alerts
 
 
@@ -431,7 +456,6 @@ async def get_blocked_ips(
     """
     لیست IP های بلاک شده
     """
-    from services.quota import quota_service
     return quota_service.get_blocked_ips()
 
 
@@ -443,9 +467,8 @@ async def unblock_ip(
     """
     رفع بلاک IP
     """
-    from services.quota import quota_service
     success = await quota_service.unblock_ip(ip)
-    
+
     if success:
         return {"status": "success", "message": f"IP {ip} آنبلاک شد"}
     else:

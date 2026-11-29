@@ -6,12 +6,12 @@ API مدیریت VLESS کاربران (Xray) — فقط ادمین
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
 from models.user import User
 from api.auth import get_current_admin
+from api.common import get_user_or_404
 from models.admin import Admin
 from services import vless as vless_service
 
@@ -23,17 +23,6 @@ VALID_EGRESS = ("direct", "warp", "proton")
 class VlessToggle(BaseModel):
     """فعال/غیرفعال کردن VLESS برای کاربر"""
     enabled: bool
-
-
-async def _get_user_or_404(user_id: int, db: AsyncSession) -> User:
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="کاربر یافت نشد"
-        )
-    return user
 
 
 def _portal_url(request: Request, user: User) -> str | None:
@@ -84,7 +73,7 @@ async def get_user_vless(
     db: AsyncSession = Depends(get_db)
 ):
     """دریافت لینک‌های VLESS کاربر (هر سه خروجی + لینک پورتال + QR)."""
-    user = await _get_user_or_404(user_id, db)
+    user = await get_user_or_404(db, user_id)
     return _vless_payload(request, user)
 
 
@@ -103,7 +92,7 @@ async def set_user_vless(
     بعد Xray همگام می‌شود. غیرفعال‌سازی: کاربر از Xray حذف می‌شود
     (UUID در دیتابیس می‌ماند تا فعال‌سازی دوباره فوری باشد).
     """
-    user = await _get_user_or_404(user_id, db)
+    user = await get_user_or_404(db, user_id)
     changed = False
 
     if toggle.enabled:
@@ -138,7 +127,7 @@ async def regenerate_user_vless(
     db: AsyncSession = Depends(get_db)
 ):
     """ساخت UUID تازه برای کاربر VLESS (+ همگام‌سازی Xray)."""
-    user = await _get_user_or_404(user_id, db)
+    user = await get_user_or_404(db, user_id)
     user.vless_uuid = vless_service.generate_uuid()
     if not user.config_token:
         user.config_token = vless_service.generate_config_token()
@@ -156,7 +145,7 @@ async def regenerate_user_token(
     db: AsyncSession = Depends(get_db)
 ):
     """ساخت توکن تازه برای لینک عمومی پورتال کاربر (لینک قبلی باطل می‌شود)."""
-    user = await _get_user_or_404(user_id, db)
+    user = await get_user_or_404(db, user_id)
     user.config_token = vless_service.generate_config_token()
     await db.commit()
     await db.refresh(user)
@@ -176,7 +165,7 @@ async def get_user_vless_qr(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="خروجی نامعتبر است (direct / warp / proton)"
         )
-    user = await _get_user_or_404(user_id, db)
+    user = await get_user_or_404(db, user_id)
     if not user.vless_uuid:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

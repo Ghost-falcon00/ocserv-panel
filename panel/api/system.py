@@ -5,17 +5,15 @@ API مدیریت سیستم و آپدیت
 
 import os
 import subprocess
-import asyncio
 import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 import aiohttp
 
-from config import settings
-from models.database import get_db
 from models.admin import Admin
 from api.auth import get_current_admin
+from api.common import require_superadmin
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 logger = logging.getLogger(__name__)
@@ -36,11 +34,13 @@ def get_local_commit_hash() -> str:
     """دریافت هش کامیت فعلی از گیت لوکال"""
     try:
         # Use simple git rev-parse
+        # NOTE (Area 1 owns path centralization): "/opt/ocserv-panel"
+        # is intentionally unchanged here — see MANIFEST.md.
         panel_dir = "/opt/ocserv-panel"
         # For development environments like Windows, fallback to current dir
         if not os.path.exists(panel_dir):
             panel_dir = os.getcwd()
-            
+
         result = subprocess.run(
             ["/usr/bin/git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
             cwd=panel_dir,
@@ -58,11 +58,10 @@ def get_local_commit_hash() -> str:
 @router.get("/update/check", response_model=UpdateCheckResponse)
 async def check_update(current_admin: Admin = Depends(get_current_admin)):
     """بررسی آپدیت از گیت‌هاب"""
-    if not current_admin.is_superadmin:
-        raise HTTPException(status_code=403, detail="دسترسی غیرمجاز")
+    require_superadmin(current_admin)
 
     local_hash = get_local_commit_hash()
-    
+
     # Fetch latest commit from GitHub API
     try:
         async with aiohttp.ClientSession() as session:
@@ -74,7 +73,7 @@ async def check_update(current_admin: Admin = Depends(get_current_admin)):
                     commit_info = data.get("commit", {})
                     message = commit_info.get("message", "")
                     date = commit_info.get("author", {}).get("date", "")
-                    
+
                     # Check if update is available
                     # If local_hash is unknown or there is a new hash
                     is_available = False
@@ -85,7 +84,7 @@ async def check_update(current_admin: Admin = Depends(get_current_admin)):
                     elif local_hash == "unknown":
                         # Assume available if we can't read local hash
                         is_available = True
-                        
+
                     return UpdateCheckResponse(
                         update_available=is_available,
                         local_hash=local_hash[:7] if local_hash != "unknown" else "unknown",
@@ -96,28 +95,34 @@ async def check_update(current_admin: Admin = Depends(get_current_admin)):
                 else:
                     error_text = await response.text()
                     logger.error(f"GitHub API Error: {response.status} {error_text}")
-                    raise HTTPException(status_code=500, detail="خطا در ارتباط با گیت‌هاب")
-                
+                    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="خطا در ارتباط با گیت‌هاب")
+
+    except HTTPException:
+        # BUG FIX (was: the 500 raised above for a non-200 GitHub reply
+        # was caught by the generic handler below and re-raised with
+        # detail "500: خطا در ارتباط با گیت‌هاب"). Re-raise as-is.
+        raise
     except Exception as e:
         logger.error(f"Update check failed: {e}")
-        raise HTTPException(status_code=500, detail="خطا در بررسی آپدیت")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="خطا در بررسی آپدیت")
 
 
 @router.post("/update/perform")
 async def perform_update(current_admin: Admin = Depends(get_current_admin)):
     """اجرای اسکریپت آپدیت"""
-    if not current_admin.is_superadmin:
-        raise HTTPException(status_code=403, detail="دسترسی غیرمجاز")
-        
+    require_superadmin(current_admin)
+
     try:
+        # NOTE (Area 1 owns path centralization): "/opt/ocserv-panel"
+        # literals are intentionally unchanged here — see MANIFEST.md.
         script_path = "/opt/ocserv-panel/update.sh"
-        
+
         if not os.path.exists(script_path):
-            raise HTTPException(status_code=404, detail="فایل آپدیت پیدا نشد")
-            
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="فایل آپدیت پیدا نشد")
+
         # Ensure it's executable
         os.chmod(script_path, 0o755)
-        
+
         # Run process in background detached
         # Popen without waiting means it will continue in the background
         # Python will shutdown, systemd will kill our python process and start a new one
@@ -128,9 +133,14 @@ async def perform_update(current_admin: Admin = Depends(get_current_admin)):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL
         )
-        
+
         return {"status": "updating", "message": "عملیات بروزرسانی آغاز شد. پنل به زودی ریستارت می‌شود."}
-        
+
+    except HTTPException:
+        # BUG FIX (was: a missing update.sh raised the intended 404,
+        # but the generic handler below caught it and re-raised it as
+        # a 500 with detail "404: فایل آپدیت پیدا نشد"). Re-raise as-is.
+        raise
     except Exception as e:
         logger.error(f"Failed to trigger update: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))

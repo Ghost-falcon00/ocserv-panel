@@ -6,6 +6,7 @@ API احراز هویت
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from pydantic import BaseModel
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from models.database import get_db
 from models.admin import Admin
+from api.common import require_superadmin
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -95,10 +97,6 @@ class Token(BaseModel):
     expires_in: int
 
 
-class TokenData(BaseModel):
-    username: Optional[str] = None
-
-
 class AdminCreate(BaseModel):
     username: str
     password: str
@@ -113,6 +111,11 @@ class AdminResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 # ========== Helper Functions ==========
@@ -226,7 +229,6 @@ async def login(
     }
 
     # Set cookie for server-side auth check on frontend pages
-    from fastapi.responses import JSONResponse
     json_response = JSONResponse(content=response)
     json_response.set_cookie(
         key="access_token",
@@ -248,11 +250,6 @@ async def get_current_admin_info(
 ):
     """دریافت اطلاعات ادمین جاری"""
     return current_admin
-
-
-class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
 
 
 @router.post("/change-password")
@@ -281,11 +278,9 @@ async def create_admin(
     db: AsyncSession = Depends(get_db)
 ):
     """ایجاد ادمین جدید (فقط سوپرادمین)"""
-    if not current_admin.is_superadmin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="فقط سوپرادمین می‌تواند ادمین جدید بسازد"
-        )
+    require_superadmin(
+        current_admin, detail="فقط سوپرادمین می‌تواند ادمین جدید بسازد"
+    )
 
     # Check if username exists
     result = await db.execute(

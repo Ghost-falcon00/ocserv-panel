@@ -45,6 +45,39 @@ class ServerControlResponse(BaseModel):
     message: str
 
 
+# ========== Helpers ==========
+
+def _item_from_default(key: str, data: dict) -> SettingItem:
+    """Build a SettingItem from a DEFAULT_SETTINGS entry."""
+    return SettingItem(
+        key=key,
+        value=data["value"],
+        description=data["description"],
+        category=data["category"]
+    )
+
+
+def _item_from_row(setting: SystemSettings) -> SettingItem:
+    """Build a SettingItem from a SystemSettings DB row."""
+    return SettingItem(
+        key=setting.key,
+        value=setting.value,
+        description=setting.description,
+        category=setting.category
+    )
+
+
+def _control_response(success: bool, ok_message: str, error_detail: str) -> ServerControlResponse:
+    """The four server-control endpoints share this exact shape:
+    success -> ServerControlResponse, failure -> 500."""
+    if success:
+        return ServerControlResponse(success=True, message=ok_message)
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=error_detail
+    )
+
+
 # ========== Endpoints ==========
 
 @router.get("", response_model=SettingsList)
@@ -55,40 +88,30 @@ async def get_settings(
 ):
     """
     دریافت تنظیمات
-    
+
     با توضیحات فارسی برای هر تنظیم
     """
     result = await db.execute(select(SystemSettings))
     db_settings = result.scalars().all()
-    
+
     # Merge with defaults
     settings = {}
     categories = set()
-    
+
     # Add defaults first
     for key, data in DEFAULT_SETTINGS.items():
         if category and data["category"] != category:
             continue
-        settings[key] = SettingItem(
-            key=key,
-            value=data["value"],
-            description=data["description"],
-            category=data["category"]
-        )
+        settings[key] = _item_from_default(key, data)
         categories.add(data["category"])
-    
+
     # Override with database values
     for setting in db_settings:
         if category and setting.category != category:
             continue
-        settings[setting.key] = SettingItem(
-            key=setting.key,
-            value=setting.value,
-            description=setting.description,
-            category=setting.category
-        )
+        settings[setting.key] = _item_from_row(setting)
         categories.add(setting.category)
-    
+
     return {
         "settings": settings,
         "categories": sorted(list(categories))
@@ -106,25 +129,14 @@ async def get_setting(
         select(SystemSettings).where(SystemSettings.key == key)
     )
     setting = result.scalar_one_or_none()
-    
+
     if setting:
-        return SettingItem(
-            key=setting.key,
-            value=setting.value,
-            description=setting.description,
-            category=setting.category
-        )
-    
+        return _item_from_row(setting)
+
     # Check defaults
     if key in DEFAULT_SETTINGS:
-        data = DEFAULT_SETTINGS[key]
-        return SettingItem(
-            key=key,
-            value=data["value"],
-            description=data["description"],
-            category=data["category"]
-        )
-    
+        return _item_from_default(key, DEFAULT_SETTINGS[key])
+
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail="تنظیم یافت نشد"
@@ -140,7 +152,7 @@ async def update_setting(
 ):
     """
     به‌روزرسانی تنظیم
-    
+
     تنظیم در دیتابیس و فایل کانفیگ OCServ اعمال می‌شود
     """
     # Get or create setting in database
@@ -148,12 +160,12 @@ async def update_setting(
         select(SystemSettings).where(SystemSettings.key == key)
     )
     setting = result.scalar_one_or_none()
-    
+
     default = DEFAULT_SETTINGS.get(key, {
         "description": "",
         "category": "general"
     })
-    
+
     if setting:
         setting.value = setting_data.value
     else:
@@ -164,9 +176,9 @@ async def update_setting(
             category=default.get("category", "general")
         )
         db.add(setting)
-    
+
     await db.commit()
-    
+
     # Update OCServ config file using the correct config_key
     config_key = default.get("config_key", key)
     if config_key:
@@ -174,13 +186,8 @@ async def update_setting(
         if not success:
             # Config file update failed, but DB is saved
             pass
-    
-    return SettingItem(
-        key=setting.key,
-        value=setting.value,
-        description=setting.description,
-        category=setting.category
-    )
+
+    return _item_from_row(setting)
 
 
 @router.post("/apply", response_model=ServerControlResponse)
@@ -189,21 +196,15 @@ async def apply_settings(
 ):
     """
     اعمال تنظیمات
-    
+
     بارگذاری مجدد تنظیمات OCServ
     """
     success = await ocserv_service.reload_config()
-    
-    if success:
-        return ServerControlResponse(
-            success=True,
-            message="تنظیمات با موفقیت اعمال شد"
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="خطا در اعمال تنظیمات"
-        )
+    return _control_response(
+        success,
+        "تنظیمات با موفقیت اعمال شد",
+        "خطا در اعمال تنظیمات"
+    )
 
 
 @router.post("/server/restart", response_model=ServerControlResponse)
@@ -212,17 +213,11 @@ async def restart_server(
 ):
     """راه‌اندازی مجدد OCServ"""
     success = await ocserv_service.restart_service()
-    
-    if success:
-        return ServerControlResponse(
-            success=True,
-            message="سرور با موفقیت راه‌اندازی مجدد شد"
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="خطا در راه‌اندازی مجدد سرور"
-        )
+    return _control_response(
+        success,
+        "سرور با موفقیت راه‌اندازی مجدد شد",
+        "خطا در راه‌اندازی مجدد سرور"
+    )
 
 
 @router.post("/server/stop", response_model=ServerControlResponse)
@@ -231,17 +226,11 @@ async def stop_server(
 ):
     """توقف OCServ"""
     success = await ocserv_service.stop_service()
-    
-    if success:
-        return ServerControlResponse(
-            success=True,
-            message="سرور متوقف شد"
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="خطا در توقف سرور"
-        )
+    return _control_response(
+        success,
+        "سرور متوقف شد",
+        "خطا در توقف سرور"
+    )
 
 
 @router.post("/server/start", response_model=ServerControlResponse)
@@ -250,17 +239,11 @@ async def start_server(
 ):
     """شروع OCServ"""
     success = await ocserv_service.start_service()
-    
-    if success:
-        return ServerControlResponse(
-            success=True,
-            message="سرور شروع به کار کرد"
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="خطا در شروع سرور"
-        )
+    return _control_response(
+        success,
+        "سرور شروع به کار کرد",
+        "خطا در شروع سرور"
+    )
 
 
 @router.get("/server/config")

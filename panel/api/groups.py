@@ -6,7 +6,7 @@ API مدیریت گروه‌های کاربری
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select, func as sa_func
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
@@ -14,6 +14,8 @@ from models.admin import Admin
 from models.group import UserGroup
 from models.user import User
 from api.auth import get_current_admin
+from api.common import get_group_or_404, normalize_domains
+from services.firewall_service import FirewallService
 
 router = APIRouter(prefix="/api/groups", tags=["Groups"])
 
@@ -73,26 +75,7 @@ async def list_groups(
     groups = result.scalars().all()
 
     return {
-        "groups": [
-            {
-                "id": g.id,
-                "name": g.name,
-                "description": g.description,
-                "color": g.color,
-                "blocked_domains": g.blocked_domains or [],
-                "allowed_domains": g.allowed_domains or [],
-                "blocked_categories": g.blocked_categories or [],
-                "default_max_traffic": g.default_max_traffic,
-                "default_expire_days": g.default_expire_days,
-                "default_max_connections": g.default_max_connections,
-                "default_reset_period_type": g.default_reset_period_type,
-                "is_active": g.is_active,
-                "user_count": g.user_count,
-                "blocked_domains_count": g.blocked_domains_count,
-                "created_at": g.created_at.isoformat() if g.created_at else None,
-            }
-            for g in groups
-        ],
+        "groups": [g.to_dict(include_counts=True) for g in groups],
         "total": len(groups)
     }
 
@@ -104,16 +87,7 @@ async def get_group(
     db: AsyncSession = Depends(get_db)
 ):
     """دریافت اطلاعات یک گروه"""
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="گروه یافت نشد"
-        )
+    group = await get_group_or_404(db, group_id)
 
     # Get users in this group
     users_result = await db.execute(
@@ -121,30 +95,15 @@ async def get_group(
     )
     users = users_result.scalars().all()
 
-    return {
-        "id": group.id,
-        "name": group.name,
-        "description": group.description,
-        "color": group.color,
-        "blocked_domains": group.blocked_domains or [],
-        "allowed_domains": group.allowed_domains or [],
-        "blocked_categories": group.blocked_categories or [],
-        "default_max_traffic": group.default_max_traffic,
-        "default_expire_days": group.default_expire_days,
-        "default_max_connections": group.default_max_connections,
-        "default_reset_period_type": group.default_reset_period_type,
-        "is_active": group.is_active,
-        "created_at": group.created_at.isoformat() if group.created_at else None,
-        "users": [
-            {
-                "id": u.id,
-                "username": u.username,
-                "is_active": u.is_active,
-                "is_online": u.is_online
-            }
-            for u in users
-        ]
-    }
+    return group.to_dict(users=[
+        {
+            "id": u.id,
+            "username": u.username,
+            "is_active": u.is_active,
+            "is_online": u.is_online
+        }
+        for u in users
+    ])
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -165,9 +124,9 @@ async def create_group(
         )
 
     # Normalize domains (lowercase, strip whitespace)
-    blocked = [d.strip().lower() for d in (group_data.blocked_domains or []) if d.strip()]
-    allowed = [d.strip().lower() for d in (group_data.allowed_domains or []) if d.strip()]
-    categories = [c.strip().lower() for c in (group_data.blocked_categories or []) if c.strip()]
+    blocked = normalize_domains(group_data.blocked_domains)
+    allowed = normalize_domains(group_data.allowed_domains)
+    categories = normalize_domains(group_data.blocked_categories)
 
     group = UserGroup(
         name=group_data.name,
@@ -187,7 +146,6 @@ async def create_group(
 
     # Apply domain blocks
     if blocked or categories:
-        from services.firewall_service import FirewallService
         await FirewallService.sync_group(group.id, db)
 
     return {"message": "گروه ایجاد شد", "id": group.id}
@@ -201,22 +159,13 @@ async def update_group(
     db: AsyncSession = Depends(get_db)
 ):
     """ویرایش گروه"""
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="گروه یافت نشد"
-        )
+    group = await get_group_or_404(db, group_id)
 
     # Update fields
-    update_data = group_data.dict(exclude_unset=True)
+    update_data = group_data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         if field in ("blocked_domains", "allowed_domains", "blocked_categories") and value is not None:
-            value = [d.strip().lower() for d in value if d.strip()]
+            value = normalize_domains(value)
         setattr(group, field, value)
 
     await db.commit()
@@ -224,7 +173,6 @@ async def update_group(
     # Apply firewall rules dynamically
     if any(k in update_data for k in ("blocked_domains", "blocked_categories")):
         # We will write the firewall sync function next
-        from services.firewall_service import FirewallService
         await FirewallService.sync_group(group.id, db)
 
     return {"message": "گروه ویرایش شد"}
@@ -237,16 +185,7 @@ async def delete_group(
     db: AsyncSession = Depends(get_db)
 ):
     """حذف گروه"""
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="گروه یافت نشد"
-        )
+    group = await get_group_or_404(db, group_id)
 
     # Remove group assignment from users
     users_result = await db.execute(
@@ -271,15 +210,7 @@ async def assign_users(
 ):
     """انتساب کاربران به گروه"""
     # Verify group exists
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="گروه یافت نشد"
-        )
+    group = await get_group_or_404(db, group_id)
 
     # Update users
     for user_id in data.user_ids:
@@ -322,21 +253,15 @@ async def add_blocked_domains(
     db: AsyncSession = Depends(get_db)
 ):
     """اضافه کردن دامنه به لیست بلاک شده"""
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(status_code=404, detail="گروه یافت نشد")
+    group = await get_group_or_404(db, group_id)
 
     current = group.blocked_domains or []
-    new_domains = [d.strip().lower() for d in data.domains if d.strip()]
+    new_domains = normalize_domains(data.domains)
     # Avoid duplicates
     merged = list(set(current + new_domains))
     group.blocked_domains = merged
     await db.commit()
 
-    from services.firewall_service import FirewallService
     await FirewallService.sync_group(group.id, db)
     return {"message": f"{len(new_domains)} دامنه بلاک شد", "total": len(merged)}
 
@@ -349,23 +274,12 @@ async def remove_blocked_domains(
     db: AsyncSession = Depends(get_db)
 ):
     """حذف دامنه از لیست بلاک شده"""
-    result = await db.execute(
-        select(UserGroup).where(UserGroup.id == group_id)
-    )
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(status_code=404, detail="گروه یافت نشد")
+    group = await get_group_or_404(db, group_id)
 
     current = group.blocked_domains or []
     remove_set = {d.strip().lower() for d in data.domains}
     group.blocked_domains = [d for d in current if d not in remove_set]
     await db.commit()
 
-    from services.firewall_service import FirewallService
     await FirewallService.sync_group(group.id, db)
     return {"message": "دامنه‌ها حذف شدند"}
-
-
-# ========== Helper ==========
-
-# Old DNS script removed
