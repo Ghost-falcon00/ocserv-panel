@@ -38,6 +38,7 @@ import os
 import re
 import sys
 from collections import deque
+import ipaddress
 from datetime import datetime, timedelta, timezone
 
 ACCESS_LOG = os.environ.get(
@@ -55,8 +56,19 @@ LINE_RE = re.compile(
 
 
 def parse_source_ip(raw: str) -> str:
-    """جدا کردن IP از «IP:port» (برای IPv6 براکت‌دار هم کار می‌کند)."""
-    return raw.rsplit(":", 1)[0].strip("[]")
+    """جدا کردن IP از «IP:port» (برای IPv6 براکت‌دار هم کار می‌کند).
+
+    خط‌های UDP روی VLESS مبدأ را به‌صورت «tcp:<ip>:<port>» می‌نویسند —
+    پیشوند transport را حذف می‌کنیم. فقط یک IP واقعی برگردانده می‌شود؛
+    در غیر این صورت رشته خالی (خط نادیده گرفته می‌شود).
+    """
+    host = raw.rsplit(":", 1)[0].strip("[]")
+    if host.startswith("tcp:") or host.startswith("udp:"):
+        host = host.split(":", 1)[1]
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return ""
 
 
 def collect() -> dict:
@@ -85,6 +97,8 @@ def collect() -> dict:
         if ts < cutoff:
             continue
         ip = parse_source_ip(src_raw)
+        if not ip:
+            continue
         entry = users.setdefault(
             username, {"ips": set(), "last_seen": ts, "first_seen": {}}
         )
