@@ -3,41 +3,45 @@ OCServ Panel - FastAPI Application
 اپلیکیشن اصلی پنل مدیریت OCServ
 """
 
-import os
 import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from jose import JWTError, jwt
+from sqlalchemy import select
 
-from config import settings
-from models.database import init_db, async_session
-from models.admin import Admin
-from services.traffic import traffic_service
-from services.quota import quota_service
-from services.system_monitor import monitor_service
-from services.ocserv import ocserv_service
-from services.xray_online import get_xray_online
-from services.domain_scanner import DomainScanner
 from api import (
     auth_router,
-    users_router,
-    settings_router,
-    logs_router,
-    dashboard_router,
     blocking_router,
-    routes_router,
+    dashboard_router,
     groups_router,
+    logs_router,
+    routes_router,
+    settings_router,
     system_router,
+    users_router,
     vless_router
 )
+from config import settings
+from models.admin import Admin
+from models.database import async_session, init_db
+from models.user import User
+from services import vless as vless_service
+from services.domain_scanner import DomainScanner
 from services.logging_service import setup_logging
+from services.ocserv import ocserv_service
+from services.quota import quota_service
+from services.system_monitor import monitor_service
+from services.traffic import traffic_service
+from services.xray_online import get_xray_online
 
 # Configure logging with file rotation
 setup_logging()
@@ -85,9 +89,6 @@ async def vless_online_task():
                 ocserv_counts[username] = ocserv_counts.get(username, 0) + 1
 
         async with async_session() as session:
-            from sqlalchemy import select
-            from models.user import User
-
             result = await session.execute(
                 select(User).where(User.vless_enabled == True)
             )
@@ -130,7 +131,6 @@ async def check_admin_setup():
     plaintext comparison.
     """
     async with async_session() as session:
-        from sqlalchemy import select
         result = await session.execute(select(Admin).limit(1))
         existing = result.scalar()
         if not existing:
@@ -154,6 +154,17 @@ async def check_admin_setup():
             )
 
 
+# (job, trigger kwargs, id) — one table instead of five near-identical
+# scheduler.add_job(...) blocks in lifespan().
+_SCHEDULED_JOBS = [
+    (traffic_update_task, {"seconds": settings.TRAFFIC_CHECK_INTERVAL}, "traffic_update"),
+    (quota_check_task, {"seconds": settings.QUOTA_CHECK_INTERVAL}, "quota_check"),
+    (connection_limit_task, {"seconds": 30}, "connection_limit"),  # Check every 30 seconds
+    (vless_online_task, {"seconds": 30}, "vless_online"),  # VLESS online status from the Xray access log
+    (system_monitor_task, {"minutes": 5}, "system_monitor"),  # Collect metrics every 5 minutes
+]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
@@ -171,36 +182,8 @@ async def lifespan(app: FastAPI):
     scanner_task = asyncio.create_task(DomainScanner.start_background_loop())
 
     # Start scheduler
-    scheduler.add_job(
-        traffic_update_task,
-        'interval',
-        seconds=settings.TRAFFIC_CHECK_INTERVAL,
-        id='traffic_update'
-    )
-    scheduler.add_job(
-        quota_check_task,
-        'interval',
-        seconds=settings.QUOTA_CHECK_INTERVAL,
-        id='quota_check'
-    )
-    scheduler.add_job(
-        connection_limit_task,
-        'interval',
-        seconds=30,  # Check every 30 seconds
-        id='connection_limit'
-    )
-    scheduler.add_job(
-        vless_online_task,
-        'interval',
-        seconds=30,  # VLESS online status from the Xray access log
-        id='vless_online'
-    )
-    scheduler.add_job(
-        system_monitor_task,
-        'interval',
-        minutes=5,  # Collect metrics every 5 minutes
-        id='system_monitor'
-    )
+    for job, trigger_kwargs, job_id in _SCHEDULED_JOBS:
+        scheduler.add_job(job, "interval", **trigger_kwargs, id=job_id)
     scheduler.start()
     logger.info("Scheduler started")
 
@@ -230,15 +213,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Static files
-static_path = os.path.join(os.path.dirname(__file__), "static")
-os.makedirs(static_path, exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_path), name="static")
+# Static files (paths derived from this file's location, not CWD)
+_panel_dir = Path(__file__).resolve().parent
+_static_path = _panel_dir / "static"
+_static_path.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(_static_path)), name="static")
 
 # Templates
-templates_path = os.path.join(os.path.dirname(__file__), "templates")
-os.makedirs(templates_path, exist_ok=True)
-templates = Jinja2Templates(directory=templates_path)
+_templates_path = _panel_dir / "templates"
+_templates_path.mkdir(parents=True, exist_ok=True)
+templates = Jinja2Templates(directory=str(_templates_path))
 
 # Include routers
 app.include_router(auth_router)
@@ -271,6 +255,18 @@ def _verify_token_from_cookie(request: Request) -> bool:
         return False
 
 
+async def _render_page(request: Request, template_name: str):
+    """Render an authenticated frontend page, or redirect to /login.
+
+    All eight page routes below were the same three lines
+    (auth check + TemplateResponse); they now share this helper, so a
+    change to the auth gate can no longer drift out of sync on one page.
+    """
+    if not _verify_token_from_cookie(request):
+        return RedirectResponse(url="/login")
+    return templates.TemplateResponse(template_name, {"request": request})
+
+
 # ========== Frontend Routes ==========
 
 @app.get("/", response_class=HTMLResponse)
@@ -288,57 +284,43 @@ async def login_page(request: Request):
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard_page(request: Request):
     """صفحه داشبورد - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("dashboard.html", {"request": request})
+    return await _render_page(request, "dashboard.html")
 
 
 @app.get("/users", response_class=HTMLResponse)
 async def users_page(request: Request):
     """صفحه مدیریت کاربران - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("users.html", {"request": request})
+    return await _render_page(request, "users.html")
 
 
 @app.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request):
     """صفحه تنظیمات - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("settings.html", {"request": request})
+    return await _render_page(request, "settings.html")
 
 
 @app.get("/logs", response_class=HTMLResponse)
 async def logs_page(request: Request):
     """صفحه لاگ‌ها - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("logs.html", {"request": request})
+    return await _render_page(request, "logs.html")
 
 
 @app.get("/system-logs", response_class=HTMLResponse)
 async def system_logs_page(request: Request):
     """صفحه لاگ سیستم - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("system_logs.html", {"request": request})
+    return await _render_page(request, "system_logs.html")
 
 
 @app.get("/rules", response_class=HTMLResponse)
 async def rules_page(request: Request):
     """صفحه قوانین و بلاک‌لیست - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("rules.html", {"request": request})
+    return await _render_page(request, "rules.html")
 
 
 @app.get("/groups", response_class=HTMLResponse)
 async def groups_page(request: Request):
     """صفحه گروه‌ها - نیاز به احراز هویت"""
-    if not _verify_token_from_cookie(request):
-        return RedirectResponse(url="/login")
-    return templates.TemplateResponse("groups.html", {"request": request})
+    return await _render_page(request, "groups.html")
 
 
 @app.get("/c/{config_token}", response_class=HTMLResponse)
@@ -350,11 +332,6 @@ async def config_portal(request: Request, config_token: str):
     assets.darbedarbot.ir/c/... (پروکسی nginx به همین uvicorn) سرو می‌شود.
     توکن ناشناخته 404 می‌دهد؛ هیچ اطلاعات دیگری از کاربر نمایش داده نمی‌شود.
     """
-    from sqlalchemy import select
-
-    from models.user import User
-    from services import vless as vless_service
-
     async with async_session() as session:
         result = await session.execute(
             select(User).where(User.config_token == config_token)
@@ -399,4 +376,3 @@ if __name__ == "__main__":
         port=settings.PANEL_PORT,
         reload=settings.DEBUG
     )
-
