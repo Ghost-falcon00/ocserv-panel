@@ -116,10 +116,18 @@ function showToast(message, type = 'info') {
     }, 4000);
 }
 
-// Sidebar toggle
+// Sidebar toggle — on mobile the sidebar slides in as an overlay
+// (class .active + #sidebar-overlay); on desktop it collapses.
 function toggleSidebar() {
-    document.querySelector('.sidebar').classList.toggle('collapsed');
-    document.querySelector('.main-content').classList.toggle('expanded');
+    const sidebar = document.querySelector('.sidebar');
+    const overlay = document.getElementById('sidebar-overlay');
+    if (window.innerWidth <= 768) {
+        sidebar.classList.toggle('active');
+        if (overlay) overlay.classList.toggle('visible');
+    } else {
+        sidebar.classList.toggle('collapsed');
+        document.querySelector('.main-content').classList.toggle('expanded');
+    }
 }
 
 // Theme toggle
@@ -203,6 +211,17 @@ document.addEventListener('DOMContentLoaded', () => {
         updateServerStatus();
         setInterval(updateServerStatus, 30000);
     }
+
+    // Close the mobile sidebar after navigating to a page
+    document.querySelectorAll('.nav-item').forEach(item => {
+        item.addEventListener('click', () => {
+            if (window.innerWidth <= 768) {
+                document.querySelector('.sidebar').classList.remove('active');
+                const overlay = document.getElementById('sidebar-overlay');
+                if (overlay) overlay.classList.remove('visible');
+            }
+        });
+    });
 
     // Close modal on escape
     document.addEventListener('keydown', (e) => {
