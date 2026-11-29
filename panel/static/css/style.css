@@ -2859,3 +2859,302 @@ textarea:focus {
         font-size: 0.75rem;
     }
 }
+
+/* ========== Users page v2 (mobile-first cards + grouped modal) ========== */
+/* The desktop table is unchanged; on phones it is replaced by the card
+   list rendered by renderUserCards() (same data, same actions). The modal
+   rules are scoped to #user-modal so other pages' modals are untouched. */
+
+/* --- Toolbar: filters + New User button share one tidy row --- */
+.toolbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.toolbar-controls .filter-group {
+    flex: 1;
+    min-width: 0;
+}
+
+.toolbar-controls .btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+/* --- Desktop table polish --- */
+.users-page .data-table td {
+    vertical-align: middle;
+}
+
+.users-page .data-table th {
+    white-space: nowrap;
+}
+
+/* --- User cards (phones) --- */
+.users-cards {
+    display: none;
+}
+
+.users-empty {
+    text-align: center;
+    padding: 40px 16px;
+    color: var(--text-muted);
+}
+
+.users-empty .loading-spinner {
+    margin: 0 auto;
+}
+
+.user-card {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.user-card-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.user-card-head .user-avatar {
+    width: 44px;
+    height: 44px;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+}
+
+.user-card-id {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.user-card-id .user-name {
+    font-size: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.user-card-badges {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* Green dot in front of the "آنلاین" badge (replaces the emoji). */
+.uc-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--success);
+    display: inline-block;
+    margin-inline-end: 4px;
+}
+
+.user-card-meta {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 16px;
+    margin: 0;
+    padding: 12px 0;
+    border-top: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.user-card-meta-item dt {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+}
+
+.user-card-meta-item dd {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.user-card-traffic {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.user-card-traffic-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.user-card-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.user-card-btn {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 8px;
+    font-size: 0.85rem;
+}
+
+.user-card-btn svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+.user-card-btn.danger {
+    color: var(--danger);
+    border-color: rgba(239, 68, 68, 0.4);
+}
+
+.user-card-btn.danger:hover {
+    background: var(--danger);
+    color: #fff;
+    border-color: var(--danger);
+}
+
+/* --- Grouped modal sections --- */
+.form-section {
+    margin-bottom: 8px;
+}
+
+.form-section + .form-section {
+    margin-top: 4px;
+}
+
+.form-section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin: 4px 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.form-section-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent-gradient);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.8rem;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+/* --- Users modal: scrollable form + sticky footer (scoped) --- */
+#user-modal .modal-content {
+    max-width: 620px;
+    display: flex;
+    flex-direction: column;
+    max-height: min(92dvh, 900px);
+    overflow: hidden;
+}
+
+#user-modal .modal-header {
+    flex-shrink: 0;
+}
+
+#user-modal .modal-content form {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 20px 0;
+}
+
+#user-modal .modal-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    background: var(--bg-card);
+    margin: 24px -20px 0;
+    padding: 16px 20px 20px;
+}
+
+/* --- Users page on phones: cards instead of the table --- */
+@media (max-width: 768px) {
+    .users-page .page-actions {
+        gap: 12px;
+    }
+
+    .users-page .toolbar-controls {
+        width: 100%;
+    }
+
+    .users-page .toolbar-controls .filter-group select {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .users-page .table-container {
+        display: none;
+    }
+
+    .users-page .users-cards {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 14px;
+    }
+
+    /* The VLESS QR thumbnails sit beside each link row; on a phone the
+       row stacks so the QR never squeezes the link input. */
+    .vless-link-head {
+        flex-wrap: wrap;
+    }
+}
+
+@media (max-width: 480px) {
+    .user-card {
+        padding: 14px;
+    }
+
+    .user-card-meta {
+        grid-template-columns: 1fr 1fr;
+        gap: 10px 12px;
+    }
+
+    .user-card-actions {
+        flex-wrap: wrap;
+    }
+
+    .user-card-btn {
+        flex: 1 1 30%;
+        font-size: 0.8rem;
+        padding: 9px 6px;
+    }
+
+    #user-modal .modal-content form {
+        padding: 16px 16px 0;
+    }
+
+    #user-modal .modal-footer {
+        margin: 20px -16px 0;
+        padding: 14px 16px 16px;
+    }
+}
