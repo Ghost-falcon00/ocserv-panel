@@ -9,11 +9,11 @@ import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from models.database import async_session
 from models.user import User
 from services.ocserv import ocserv_service
 from services.xray_online import get_xray_online
+from services._common import group_connections_by_username
 import logging
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 # in systemd services (same pattern as FirewallService).
 CMD_IPTABLES = shutil.which("iptables") or "/sbin/iptables"
 CMD_SS = shutil.which("ss") or "/usr/bin/ss"
+
+# One definition of the connection-limit enforcement constants, shared
+# by the ocserv pass and the VLESS pass of check_connection_limits.
+DEFAULT_BLOCK_SECONDS = 86400  # 1 day
+OCSERV_BLOCK_PORTS = (443,)
+VLESS_BLOCK_PORTS = (8444, 8445, 8446)
+DEFAULT_BLOCK_PORTS = OCSERV_BLOCK_PORTS
 
 
 def _validated_ip(ip) -> str | None:
@@ -36,6 +43,39 @@ def _validated_ip(ip) -> str | None:
         return None
 
 
+def _newest_excess(items, max_allowed, key):
+    """The excess items, newest first by ``key`` — one definition of
+    "excess" for both connection-limit passes.
+
+    Returns the ``len(items) - max_allowed`` newest items, in ascending
+    ``key`` order (the order the ocserv pass has always disconnected
+    in). The VLESS pass iterates the result reversed, which is the
+    newest-first order it has always blocked in. Same set, same order,
+    in both passes; only the shared selection logic moved here.
+    """
+    excess = len(items) - max_allowed
+    if excess <= 0:
+        return []
+    return sorted(items, key=key)[-excess:]
+
+
+def _parse_first_seen(raw):
+    """Parse one first_seen ISO timestamp (quota's VLESS pass).
+
+    Unparseable / missing values sort as the oldest possible time, so
+    they are never treated as "newest" — exactly as before.
+    """
+    if not raw:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 class QuotaService:
     """
     سرویس اعمال محدودیت‌های حجم و زمان
@@ -44,13 +84,54 @@ class QuotaService:
     - ریست خودکار حجم بر اساس دوره
     - کنترل تعداد اتصال همزمان per-user
     """
-    
+
     BLOCKED_FILE = "/etc/ocserv/blocked_ips.txt"
-    
+
     def __init__(self):
         self._blocked_ips = {}  # IP -> {unblock_time, username, reason}
-    
-    async def _temp_block_ip(self, ip: str, username: str = "", seconds: int = 86400, ports: tuple = (443,)):
+
+    # -- IP blocking (iptables + blocked file) -------------------------
+
+    def _is_blocked(self, ip: str) -> bool:
+        """True if ``ip`` is still inside its temporary block window."""
+        existing = self._blocked_ips.get(ip)
+        return (
+            existing is not None
+            and existing.get("unblock_time", datetime.min) > datetime.now()
+        )
+
+    def _iptables(self, action: str, ip: str, port: int):
+        """One iptables invocation (was copy-pasted 3x: add in
+        _temp_block_ip's two branches, delete in unblock_ip)."""
+        subprocess.run(
+            [CMD_IPTABLES, action, "INPUT", "-s", ip,
+             "-p", "tcp", "--dport", str(port), "-j", "DROP"],
+            check=False, stderr=subprocess.DEVNULL,
+        )
+
+    def _blocked_file_add(self, ip: str):
+        with open(self.BLOCKED_FILE, "a") as f:
+            f.write(f"{ip}\n")
+
+    def _blocked_file_remove(self, ip: str):
+        try:
+            with open(self.BLOCKED_FILE, "r") as f:
+                lines = f.readlines()
+            with open(self.BLOCKED_FILE, "w") as f:
+                for line in lines:
+                    if line.strip() != ip:
+                        f.write(line)
+        except FileNotFoundError:
+            pass
+
+    def _blocked_ports(self, ip: str) -> tuple:
+        """Ports recorded for ``ip`` (default 443 when no record)."""
+        if ip in self._blocked_ips:
+            return tuple(self._blocked_ips[ip].get("ports", DEFAULT_BLOCK_PORTS)
+                         or DEFAULT_BLOCK_PORTS)
+        return DEFAULT_BLOCK_PORTS
+
+    async def _temp_block_ip(self, ip: str, username: str = "", seconds: int = DEFAULT_BLOCK_SECONDS, ports: tuple = OCSERV_BLOCK_PORTS):
         """
         بلاک موقت IP با فایل - برای OCServ connect-script
         پیشفرض: 1 روز (86400 ثانیه)
@@ -71,44 +152,36 @@ class QuotaService:
             # فقط همان پورت‌های جاافتاده اضافه می‌شوند و رکورد به‌روز
             # می‌شود؛ آنبلاک همان یک تسک قبلی همه‌شان را برمی‌دارد.
             existing = self._blocked_ips.get(ip)
-            if existing is not None and existing.get("unblock_time", datetime.min) > datetime.now():
-                stored_ports = tuple(existing.get("ports", (443,)) or (443,))
+            if existing is not None and self._is_blocked(ip):
+                stored_ports = tuple(existing.get("ports", DEFAULT_BLOCK_PORTS)
+                                     or DEFAULT_BLOCK_PORTS)
                 missing = [p for p in ports if p not in stored_ports]
                 if not missing:
                     logger.info(f"IP {ip} is already blocked until {existing['unblock_time']}; skipping")
                     return
                 for port in missing:
-                    subprocess.run(
-                        [CMD_IPTABLES, "-I", "INPUT", "-s", ip,
-                         "-p", "tcp", "--dport", str(port), "-j", "DROP"],
-                        check=False, stderr=subprocess.DEVNULL,
-                    )
+                    self._iptables("-I", ip, port)
                 existing["ports"] = stored_ports + tuple(missing)
                 logger.info(f"IP {ip} already blocked; added ports {missing}")
                 return
 
             # Add IP to blocked file (OCServ connect-script will check this)
-            with open(self.BLOCKED_FILE, "a") as f:
-                f.write(f"{ip}\n")
+            self._blocked_file_add(ip)
 
             # Also try iptables as backup (argument list, no shell;
             # stderr silenced and failure tolerated, as before with
             # "2>/dev/null || true").
             for port in ports:
-                subprocess.run(
-                    [CMD_IPTABLES, "-I", "INPUT", "-s", ip,
-                     "-p", "tcp", "--dport", str(port), "-j", "DROP"],
-                    check=False, stderr=subprocess.DEVNULL,
-                )
+                self._iptables("-I", ip, port)
 
             # Kill existing connections
             subprocess.run(
                 [CMD_SS, "-K", "dst", ip],
                 check=False, stderr=subprocess.DEVNULL,
             )
-            
+
             logger.info(f"Blocked IP {ip} for {seconds} seconds (user: {username})")
-            
+
             # Store block info
             self._blocked_ips[ip] = {
                 "unblock_time": datetime.now() + timedelta(seconds=seconds),
@@ -117,27 +190,18 @@ class QuotaService:
                 "reason": "excess_connections",
                 "ports": tuple(ports),
             }
-            
+
             # Schedule unblock
             asyncio.create_task(self._unblock_ip_later(ip, seconds))
-            
+
         except Exception as e:
             logger.error(f"Error blocking IP {ip}: {e}")
-    
+
     async def _unblock_ip_later(self, ip: str, seconds: int):
         """رفع بلاک IP بعد از مدت مشخص"""
         await asyncio.sleep(seconds)
         await self.unblock_ip(ip)
-    
-    async def _unlock_user_later(self, username: str, seconds: int):
-        """آنلاک کاربر بعد از مدت مشخص"""
-        await asyncio.sleep(seconds)
-        try:
-            await ocserv_service.unlock_user(username)
-            logger.info(f"Auto-unlocked user {username} after {seconds} seconds")
-        except Exception as e:
-            logger.error(f"Error unlocking user {username}: {e}")
-    
+
     async def unblock_ip(self, ip: str) -> bool:
         """رفع بلاک IP - دستی یا خودکار"""
         try:
@@ -146,44 +210,29 @@ class QuotaService:
                 return False
 
             # Remove IP from blocked file
-            try:
-                with open(self.BLOCKED_FILE, "r") as f:
-                    lines = f.readlines()
-                with open(self.BLOCKED_FILE, "w") as f:
-                    for line in lines:
-                        if line.strip() != ip:
-                            f.write(line)
-            except FileNotFoundError:
-                pass
+            self._blocked_file_remove(ip)
 
             # Remove iptables rules as backup (argument list, no shell).
             # دقیقاً همان رول‌هایی حذف می‌شوند که موقع بلاک اضافه شده‌اند
             # (پورت‌ها در رکورد _blocked_ips ذخیره شده‌اند؛ اگر رکوردی
             # نباشد، رفتار قدیمی — فقط 443 — حفظ می‌شود).
-            ports = (443,)
-            if ip in self._blocked_ips:
-                ports = tuple(self._blocked_ips[ip].get("ports", (443,)) or (443,))
-            for port in ports:
-                subprocess.run(
-                    [CMD_IPTABLES, "-D", "INPUT", "-s", ip,
-                     "-p", "tcp", "--dport", str(port), "-j", "DROP"],
-                    check=False, stderr=subprocess.DEVNULL,
-                )
-            
+            for port in self._blocked_ports(ip):
+                self._iptables("-D", ip, port)
+
             if ip in self._blocked_ips:
                 del self._blocked_ips[ip]
-            
+
             logger.info(f"Unblocked IP {ip}")
             return True
         except Exception as e:
             logger.error(f"Error unblocking IP {ip}: {e}")
             return False
-    
+
     def get_blocked_ips(self) -> list:
         """دریافت لیست IP های بلاک شده"""
         result = []
         now = datetime.now()
-        
+
         for ip, info in list(self._blocked_ips.items()):
             # Check if still blocked
             if info["unblock_time"] > now:
@@ -195,14 +244,16 @@ class QuotaService:
                     "unblock_time": info["unblock_time"].isoformat(),
                     "remaining_seconds": int(remaining),
                     "reason": info.get("reason", ""),
-                    "ports": list(info.get("ports", (443,))),
+                    "ports": list(info.get("ports", DEFAULT_BLOCK_PORTS)),
                 })
             else:
                 # Expired, remove from dict
                 del self._blocked_ips[ip]
-        
+
         return result
-    
+
+    # -- Quota checks ---------------------------------------------------
+
     async def check_quotas(self):
         """بررسی محدودیت‌های تمام کاربران"""
         async with async_session() as session:
@@ -212,9 +263,7 @@ class QuotaService:
                     select(User).where(User.is_active == True)
                 )
                 users = result.scalars().all()
-                
-                now = datetime.now()
-                
+
                 for user in users:
                     # ═══════════════════════════════════════════════════════════
                     # بررسی ریست خودکار حجم
@@ -226,39 +275,146 @@ class QuotaService:
                         if not user.is_active:
                             user.is_active = True
                             await ocserv_service.unlock_user(user.username)
-                    
+
                     # ═══════════════════════════════════════════════════════════
                     # بررسی محدودیت‌ها
                     # ═══════════════════════════════════════════════════════════
                     should_disconnect = False
                     reason = ""
-                    
+
                     # Check traffic quota
                     if user.is_traffic_exceeded:
                         should_disconnect = True
                         reason = "traffic_exceeded"
                         user.is_active = False
                         logger.info(f"User {user.username} exceeded traffic quota")
-                    
+
                     # Check expiry date
                     elif user.is_expired:
                         should_disconnect = True
                         reason = "expired"
                         user.is_active = False
                         logger.info(f"User {user.username} account expired")
-                    
+
                     # Disconnect if needed
                     if should_disconnect and user.is_online:
                         await ocserv_service.disconnect_user(user.username)
                         await ocserv_service.lock_user(user.username)
                         logger.info(f"Disconnected and locked user {user.username}: {reason}")
-                
+
                 await session.commit()
-                
+
             except Exception as e:
                 logger.error(f"Error checking quotas: {e}")
                 await session.rollback()
-    
+
+    # -- Connection limits (ocserv + VLESS share one "excess" rule) ----
+
+    async def _enforce_ocserv_limits(self, session, user_connections):
+        """قطع اتصالات اضافی ocserv: جدیدترین سشن‌ها قطع و IPشان بلاک
+        می‌شود. ``user_connections`` همان نقشه‌ی گروه‌بندی‌شده‌ی
+        get_online_users است."""
+        for username, connections in user_connections.items():
+            result = await session.execute(
+                select(User).where(User.username == username)
+            )
+            user = result.scalar_one_or_none()
+
+            if user and len(connections) > user.max_connections:
+                # Sort connections by ID (higher ID = newer connection);
+                # _newest_excess returns the newest ones in ascending
+                # order, so disconnects happen oldest-of-excess first,
+                # exactly as before.
+                connections_to_disconnect = _newest_excess(
+                    connections, user.max_connections,
+                    key=lambda x: x.get("id", 0),
+                )
+                excess_count = len(connections) - user.max_connections
+
+                for conn in connections_to_disconnect:
+                    conn_id = conn.get("id")
+                    client_ip = conn.get("client_ip")
+
+                    if conn_id:
+                        # Disconnect only this specific session
+                        success = await ocserv_service.disconnect_by_id(conn_id)
+                        if success:
+                            logger.info(f"Disconnected NEWEST session {conn_id} for {username}")
+
+                            # Block the IP of this NEW connection for 1 day
+                            if client_ip:
+                                await self._temp_block_ip(client_ip, username, DEFAULT_BLOCK_SECONDS)
+
+                logger.warning(
+                    f"User {username} had {len(connections)} connections, "
+                    f"max allowed is {user.max_connections}. Disconnected {excess_count} newest."
+                )
+
+    async def _enforce_vless_limits(self, session, user_connections):
+        """
+        VLESS: اجرای محدودیت تعداد اتصال — مثل ocserv.
+        ocserv فقط سشن‌های خودش را می‌بیند؛ اتصال‌های VLESS از
+        access log می‌آیند (xray_online). مجموع هر دو با سقف
+        کاربر سنجیده می‌شود و IPهای جدیدتر VLESS بلاک می‌شوند.
+        حلقه ocserv بالا اضافه ocserv را با شمارش ocserv قطع
+        کرده است؛ اینجا اضافه باقی‌مانده از VLESS کم می‌شود.
+        اکانت کاربر دست نمی‌خورد و سشن‌های ocserv هم در این
+        پاس قطع نمی‌شوند.
+        """
+        try:
+            vless_online = await get_xray_online()
+        except Exception as e:
+            logger.error(f"Error getting VLESS online status: {e}")
+            vless_online = {}
+        if not vless_online:
+            return
+        vless_users_result = await session.execute(
+            select(User).where(User.vless_enabled == True)
+        )
+        for user in vless_users_result.scalars().all():
+            try:
+                info = vless_online.get(user.username)
+                if not info:
+                    continue
+                vless_count = info.get("connections") or 0
+                ocserv_count = len(user_connections.get(user.username, []))
+                total = ocserv_count + vless_count
+                if total <= user.max_connections:
+                    continue
+                first_seen = info.get("first_seen") or {}
+                ips = info.get("ips") or []
+
+                # جدیدترین IP اول — مثل ocserv که جدیدترین
+                # سشن را قطع می‌کند. _newest_excess همان تعریف
+                # «اضافه» را می‌دهد (مجموع − سقف، جدیدترین‌ها)؛
+                # reversed همان ترتیب جدیدترین-اولِ قبلی را حفظ
+                # می‌کند.
+                excess_ips = _newest_excess(
+                    ips, user.max_connections - ocserv_count,
+                    key=lambda ip: _parse_first_seen(
+                        first_seen.get(ip) if isinstance(first_seen, dict) else None
+                    ),
+                )
+                blocked = 0
+                for ip in reversed(excess_ips):
+                    clean_ip = _validated_ip(ip)
+                    if clean_ip is None:
+                        continue
+                    if self._is_blocked(clean_ip):
+                        continue
+                    await self._temp_block_ip(
+                        clean_ip, user.username, DEFAULT_BLOCK_SECONDS,
+                        ports=VLESS_BLOCK_PORTS,
+                    )
+                    blocked += 1
+                logger.warning(
+                    f"User {user.username} had {total} connections, "
+                    f"max allowed is {user.max_connections}. "
+                    f"Blocked {blocked} newest VLESS IP(s)."
+                )
+            except Exception as e:
+                logger.error(f"Error enforcing VLESS limit for {user.username}: {e}")
+
     async def check_connection_limits(self):
         """
         بررسی محدودیت تعداد اتصال همزمان هر کاربر
@@ -268,277 +424,16 @@ class QuotaService:
             try:
                 # Get online users from OCServ
                 online_users = await ocserv_service.get_online_users()
-                
-                # Group connections by username
-                user_connections = {}
-                for conn in online_users:
-                    username = conn.get("username")
-                    if username not in user_connections:
-                        user_connections[username] = []
-                    user_connections[username].append(conn)
-                
-                # Check each user's connection count
-                for username, connections in user_connections.items():
-                    result = await session.execute(
-                        select(User).where(User.username == username)
-                    )
-                    user = result.scalar_one_or_none()
-                    
-                    if user and len(connections) > user.max_connections:
-                        # Sort connections by ID (higher ID = newer connection)
-                        sorted_connections = sorted(connections, key=lambda x: x.get("id", 0))
-                        
-                        # قطع اتصالات جدید (آخرین‌ها) - نه قدیمی‌ها
-                        excess_count = len(connections) - user.max_connections
-                        # Take the LAST (newest) connections to disconnect
-                        connections_to_disconnect = sorted_connections[-excess_count:]
-                        
-                        for conn in connections_to_disconnect:
-                            conn_id = conn.get("id")
-                            client_ip = conn.get("client_ip")
-                            
-                            if conn_id:
-                                # Disconnect only this specific session
-                                success = await ocserv_service.disconnect_by_id(conn_id)
-                                if success:
-                                    logger.info(f"Disconnected NEWEST session {conn_id} for {username}")
-                                    
-                                    # Block the IP of this NEW connection for 1 day
-                                    if client_ip:
-                                        await self._temp_block_ip(client_ip, username, 86400)
-                        
-                        logger.warning(
-                            f"User {username} had {len(connections)} connections, "
-                            f"max allowed is {user.max_connections}. Disconnected {excess_count} newest."
-                        )
 
-                # ═══════════════════════════════════════════════════════
-                # VLESS: اجرای محدودیت تعداد اتصال — مثل ocserv
-                # ═══════════════════════════════════════════════════════
-                # ocserv فقط سشن‌های خودش را می‌بیند؛ اتصال‌های VLESS از
-                # access log می‌آیند (xray_online). مجموع هر دو با سقف
-                # کاربر سنجیده می‌شود و IPهای جدیدتر VLESS بلاک می‌شوند.
-                # حلقه ocserv بالا اضافه ocserv را با شمارش ocserv قطع
-                # کرده است؛ اینجا اضافه باقی‌مانده از VLESS کم می‌شود.
-                # اکانت کاربر دست نمی‌خورد و سشن‌های ocserv هم در این
-                # پاس قطع نمی‌شوند.
-                try:
-                    vless_online = await get_xray_online()
-                except Exception as e:
-                    logger.error(f"Error getting VLESS online status: {e}")
-                    vless_online = {}
-                if vless_online:
-                    vless_users_result = await session.execute(
-                        select(User).where(User.vless_enabled == True)
-                    )
-                    for user in vless_users_result.scalars().all():
-                        try:
-                            info = vless_online.get(user.username)
-                            if not info:
-                                continue
-                            vless_count = info.get("connections") or 0
-                            ocserv_count = len(user_connections.get(user.username, []))
-                            total = ocserv_count + vless_count
-                            if total <= user.max_connections:
-                                continue
-                            excess = total - user.max_connections
-                            first_seen = info.get("first_seen") or {}
-                            ips = info.get("ips") or []
+                # Group connections by username (shared helper; was
+                # copy-pasted here and in traffic.update_user_traffic).
+                user_connections = group_connections_by_username(online_users)
 
-                            def _first_seen_ts(ip: str) -> datetime:
-                                raw = first_seen.get(ip) if isinstance(first_seen, dict) else None
-                                if not raw:
-                                    return datetime.min.replace(tzinfo=timezone.utc)
-                                try:
-                                    parsed = datetime.fromisoformat(str(raw))
-                                except ValueError:
-                                    return datetime.min.replace(tzinfo=timezone.utc)
-                                if parsed.tzinfo is None:
-                                    parsed = parsed.replace(tzinfo=timezone.utc)
-                                return parsed
+                await self._enforce_ocserv_limits(session, user_connections)
+                await self._enforce_vless_limits(session, user_connections)
 
-                            # جدیدترین IP اول — مثل ocserv که جدیدترین
-                            # سشن را قطع می‌کند.
-                            newest_first = sorted(ips, key=_first_seen_ts, reverse=True)
-                            blocked = 0
-                            for ip in newest_first[:excess]:
-                                clean_ip = _validated_ip(ip)
-                                if clean_ip is None:
-                                    continue
-                                existing = self._blocked_ips.get(clean_ip)
-                                if existing is not None and existing.get("unblock_time", datetime.min) > datetime.now():
-                                    continue
-                                await self._temp_block_ip(
-                                    clean_ip, user.username, 86400,
-                                    ports=(8444, 8445, 8446),
-                                )
-                                blocked += 1
-                            logger.warning(
-                                f"User {user.username} had {total} connections, "
-                                f"max allowed is {user.max_connections}. "
-                                f"Blocked {blocked} newest VLESS IP(s)."
-                            )
-                        except Exception as e:
-                            logger.error(f"Error enforcing VLESS limit for {user.username}: {e}")
-                
             except Exception as e:
                 logger.error(f"Error checking connection limits: {e}")
-    
-    async def reset_user_quota(
-        self, 
-        session: AsyncSession, 
-        user_id: int, 
-        new_traffic: int = None
-    ) -> bool:
-        """
-        ریست کردن حجم کاربر
-        new_traffic: حجم جدید (bytes) - None = حفظ محدودیت فعلی
-        """
-        try:
-            result = await session.execute(
-                select(User).where(User.id == user_id)
-            )
-            user = result.scalar_one_or_none()
-            
-            if not user:
-                return False
-            
-            # استفاده از متد مدل
-            user.reset_traffic()
-            
-            if new_traffic is not None:
-                user.max_traffic = new_traffic
-            
-            user.is_active = True
-            
-            # Unlock in OCServ
-            await ocserv_service.unlock_user(user.username)
-            
-            await session.commit()
-            logger.info(f"Reset quota for user {user.username}")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Error resetting quota: {e}")
-            await session.rollback()
-            return False
-    
-    async def extend_user_expiry(
-        self, 
-        session: AsyncSession, 
-        user_id: int, 
-        days: int = None,
-        new_expire_date: datetime = None
-    ) -> bool:
-        """
-        تمدید تاریخ انقضای کاربر
-        days: تعداد روز اضافه
-        new_expire_date: تاریخ جدید (اگر days نباشد)
-        """
-        try:
-            result = await session.execute(
-                select(User).where(User.id == user_id)
-            )
-            user = result.scalar_one_or_none()
-            
-            if not user:
-                return False
-            
-            if days:
-                user.extend_days(days)
-            elif new_expire_date:
-                user.expire_date = new_expire_date
-            
-            user.is_active = True
-            
-            # Unlock in OCServ
-            await ocserv_service.unlock_user(user.username)
-            
-            await session.commit()
-            logger.info(f"Extended expiry for user {user.username}")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Error extending expiry: {e}")
-            await session.rollback()
-            return False
-    
-    async def get_users_near_limit(
-        self, 
-        session: AsyncSession, 
-        traffic_threshold: float = 0.8,
-        days_threshold: int = 3
-    ) -> list:
-        """
-        دریافت کاربرانی که به محدودیت نزدیک هستند
-        traffic_threshold: آستانه حجم (0.8 = 80%)
-        days_threshold: آستانه روز تا انقضا
-        """
-        try:
-            result = await session.execute(
-                select(User).where(User.is_active == True)
-            )
-            users = result.scalars().all()
-            
-            alerts = []
-            
-            for user in users:
-                # Check traffic
-                if user.max_traffic > 0:
-                    percent = user.used_traffic / user.max_traffic
-                    if percent >= traffic_threshold:
-                        alerts.append({
-                            "username": user.username,
-                            "user_id": user.id,
-                            "type": "traffic",
-                            "severity": "critical" if percent >= 0.95 else "warning",
-                            "message": f"ترافیک: {percent*100:.1f}% مصرف شده",
-                            "percent": percent * 100
-                        })
-                
-                # Check expiry
-                if user.expire_date:
-                    days_left = (user.expire_date - datetime.now()).days
-                    if 0 < days_left <= days_threshold:
-                        alerts.append({
-                            "username": user.username,
-                            "user_id": user.id,
-                            "type": "expiry",
-                            "severity": "critical" if days_left <= 1 else "warning",
-                            "message": f"انقضا: {days_left} روز باقی‌مانده",
-                            "days_left": days_left
-                        })
-            
-            return alerts
-            
-        except Exception as e:
-            logger.error(f"Error getting users near limit: {e}")
-            return []
-    
-    async def get_quota_stats(self, session: AsyncSession) -> dict:
-        """آمار کلی محدودیت‌ها"""
-        try:
-            result = await session.execute(select(User))
-            users = result.scalars().all()
-            
-            total = len(users)
-            expired = sum(1 for u in users if u.is_expired)
-            traffic_exceeded = sum(1 for u in users if u.is_traffic_exceeded)
-            active = sum(1 for u in users if u.can_connect)
-            online = sum(1 for u in users if u.is_online)
-            
-            return {
-                "total_users": total,
-                "active_users": active,
-                "online_users": online,
-                "expired_users": expired,
-                "traffic_exceeded_users": traffic_exceeded,
-                "inactive_users": total - active
-            }
-            
-        except Exception as e:
-            logger.error(f"Error getting quota stats: {e}")
-            return {}
 
 
 # Singleton instance
