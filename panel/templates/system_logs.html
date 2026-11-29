@@ -217,6 +217,13 @@
             // Start polling every 2 seconds
             liveInterval = setInterval(async () => {
                 try {
+                    // No /api/logs/live route exists: loadLogs() intercepts
+                    // 'live' before fetching, so refresh live traffic here
+                    // instead of polling a 404 every 2 s.
+                    if (currentLogType === 'live') {
+                        await loadLiveTraffic();
+                        return;
+                    }
                     const data = await apiGet(`/api/logs/${currentLogType}?lines=200`);
                     const newLogs = data.logs || [];
 
