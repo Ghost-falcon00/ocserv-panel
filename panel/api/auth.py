@@ -5,7 +5,7 @@ API احراز هویت
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from pydantic import BaseModel
@@ -170,6 +170,7 @@ async def get_current_admin(
 async def login(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
+    remember: bool = Form(False),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -177,6 +178,7 @@ async def login(
 
     - **username**: نام کاربری
     - **password**: رمز عبور
+    - **remember**: مرا به خاطر بسپار (توکن ۳۰ روزه به‌جای ۲۴ ساعته)
     """
     _check_login_rate_limit(request)
 
@@ -206,8 +208,12 @@ async def login(
     admin.last_login = datetime.now()
     await db.commit()
 
-    # Create token
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    # Create token — "remember me" gets a 30-day token, otherwise 24 hours.
+    expires_minutes = (
+        settings.REMEMBER_ME_EXPIRE_MINUTES if remember
+        else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    )
+    access_token_expires = timedelta(minutes=expires_minutes)
     access_token = create_access_token(
         data={"sub": admin.username},
         expires_delta=access_token_expires
@@ -216,7 +222,7 @@ async def login(
     response = {
         "access_token": access_token,
         "token_type": "bearer",
-        "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        "expires_in": expires_minutes * 60
     }
 
     # Set cookie for server-side auth check on frontend pages
@@ -225,7 +231,7 @@ async def login(
     json_response.set_cookie(
         key="access_token",
         value=access_token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        max_age=expires_minutes * 60,
         httponly=True,
         samesite="strict",
         # Only mark the cookie Secure on HTTPS. The panel may run over
