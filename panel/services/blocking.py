@@ -366,7 +366,7 @@ class BlockingService:
         try:
             await self._write_domains_file(
                 self.HOSTS_FILE,
-                ["# OCServ Panel - Blocked Hosts\n",
+                ["# Ghost Panel - Blocked Hosts\n",
                  f"# Updated: {datetime.now().isoformat()}\n",
                  f"# Total: {len(self.blocked_domains)} domains\n\n"],
                 lambda domain: f"0.0.0.0 {domain}\n",
@@ -381,7 +381,7 @@ class BlockingService:
         try:
             await self._write_domains_file(
                 self.DNSMASQ_CONFIG,
-                ["# OCServ Panel - DNS Blocklist\n",
+                ["# Ghost Panel - DNS Blocklist\n",
                  f"# Updated: {datetime.now().isoformat()}\n\n"],
                 lambda domain: f"address=/{domain}/\n",
             )
