@@ -5,7 +5,7 @@ API داشبورد
 
 from datetime import datetime, date, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -541,5 +541,10 @@ async def unblock_ip(
 
     if success:
         return {"status": "success", "message": f"IP {ip} آنبلاک شد"}
-    else:
-        return {"status": "error", "message": f"خطا در آنبلاک IP {ip}"}
+    # Raise a real error status: the dashboard template treats any
+    # non-thrown response as success, so a 200 + {"status": "error"}
+    # body reported the unblock as done when it had failed.
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"خطا در آنبلاک IP {ip}",
+    )
