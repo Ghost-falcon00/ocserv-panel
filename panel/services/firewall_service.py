@@ -3,7 +3,9 @@ Firewall & DNS Service
 سرویس مدیریت فایروال (IPTables) و میکرودی‌ان‌اس (DNSMasq) به تفکیک گروه
 """
 
+import ipaddress
 import os
+import shlex
 import aiohttp
 import asyncio
 import logging
@@ -283,22 +285,83 @@ class FirewallService:
             subprocess.run([CMD_IPTABLES, "-t", "nat", "-I", "PREROUTING", "-s", vpn_ip, "-p", "udp", 
                             "--dport", "53", "-j", "REDIRECT", "--to-ports", "53"])
 
+    # Maximum number of delete attempts per chain. iptables -S is
+    # re-read after every delete, so the loop always terminates:
+    # either no matching rule is left, or this cap is hit.
+    _REMOVE_RULES_MAX_ITERATIONS = 100
+
+    @staticmethod
+    def _find_rule_for_ip(lines, ip_str: str):
+        """Return the token list of the first ``-A`` rule whose ``-s``
+        value is exactly ``ip_str`` (or ``ip_str/32``), else None.
+
+        Matching is done on parsed tokens in Python, never with grep
+        or shell string matching, so an IP can never match a substring
+        of another address and can never be interpreted by a shell.
+        """
+        for line in lines:
+            # shlex (not str.split) so quoted values such as
+            # --log-prefix "FW_IPSET_DROP: " stay a single argument
+            # when the rule is replayed as a -D delete.
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            if len(tokens) < 2 or tokens[0] != "-A":
+                continue
+            for i, tok in enumerate(tokens):
+                if tok == "-s" and i + 1 < len(tokens):
+                    if tokens[i + 1] in (ip_str, f"{ip_str}/32"):
+                        return tokens
+                    break
+        return None
+
     @staticmethod
     async def remove_user_rules(vpn_ip: str):
         """حذف تمامی رول‌های مربوط به کاربر آی‌پی"""
-        # We delete all PREROUTING NAT rules involving this IP
-        while True:
-            r = subprocess.run(f"{CMD_IPTABLES} -t nat -S PREROUTING | grep '{vpn_ip}/32'", shell=True, capture_output=True, text=True)
-            if not r.stdout.strip(): break
-            # Parse the rule to delete it (e.g. "-A PREROUTING -s ...")
-            rule = r.stdout.split('\n')[0]
-            del_rule = rule.replace('-A ', '-D ')
-            subprocess.run(f"{CMD_IPTABLES} -t nat {del_rule}", shell=True)
+        # Validate first: an untrusted/malformed value must never reach
+        # any command line, and must not be able to turn the listing
+        # into a substring match on other users' rules.
+        try:
+            ip = ipaddress.ip_address(str(vpn_ip).strip())
+        except ValueError:
+            logger.warning(
+                "remove_user_rules: invalid VPN IP %r; skipping", vpn_ip
+            )
+            return
+        ip_str = str(ip)
 
-        # Delete all FORWARD rules involving this IP
-        while True:
-            r = subprocess.run(f"{CMD_IPTABLES} -S FORWARD | grep '{vpn_ip}/32'", shell=True, capture_output=True, text=True)
-            if not r.stdout.strip(): break
-            rule = r.stdout.split('\n')[0]
-            del_rule = rule.replace('-A ', '-D ')
-            subprocess.run(f"{CMD_IPTABLES} {del_rule}", shell=True)
+        # (table args for the listing, table args for the delete)
+        # The delete command is the listed rule with "-A" swapped for
+        # "-D", executed as an argument list -- no shell involved.
+        chains = (
+            (["-t", "nat", "-S", "PREROUTING"], ["-t", "nat"]),
+            (["-S", "FORWARD"], []),
+        )
+        for list_args, delete_prefix in chains:
+            for _ in range(FirewallService._REMOVE_RULES_MAX_ITERATIONS):
+                r = subprocess.run(
+                    [CMD_IPTABLES, *list_args],
+                    capture_output=True, text=True,
+                )
+                if r.returncode != 0:
+                    logger.error(
+                        "remove_user_rules: iptables %s failed: %s",
+                        " ".join(list_args), r.stderr.strip(),
+                    )
+                    break
+                tokens = FirewallService._find_rule_for_ip(
+                    r.stdout.splitlines(), ip_str
+                )
+                if tokens is None:
+                    break  # No matching rule left in this chain.
+                del_tokens = ["-D", *tokens[1:]]
+                subprocess.run(
+                    [CMD_IPTABLES, *delete_prefix, *del_tokens]
+                )
+            else:
+                logger.warning(
+                    "remove_user_rules: stopped after %d iterations "
+                    "for %s; matching rules may remain",
+                    FirewallService._REMOVE_RULES_MAX_ITERATIONS, ip_str,
+                )
