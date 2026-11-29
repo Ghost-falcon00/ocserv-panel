@@ -233,6 +233,9 @@ async def unassign_users(
     db: AsyncSession = Depends(get_db)
 ):
     """حذف کاربران از گروه"""
+    # Verify group exists (same as assign_users)
+    await get_group_or_404(db, group_id)
+
     for user_id in data.user_ids:
         user_result = await db.execute(
             select(User).where(User.id == user_id, User.group_id == group_id)
