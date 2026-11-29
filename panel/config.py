@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(default_factory=_ensure_secret_key)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
+    REMEMBER_ME_EXPIRE_MINUTES: int = 60 * 24 * 30  # 30 days
     
     # OCServ paths
     OCSERV_CONFIG_PATH: str = "/etc/ocserv/ocserv.conf"
