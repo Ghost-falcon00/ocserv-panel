@@ -5,17 +5,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ورود | GHOST PANEL</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=2">
 </head>
 
 <body class="login-page">
-    <div class="login-container">
-        <!-- Background Animation -->
-        <div class="bg-animation">
-            <div class="bg-gradient"></div>
-            <div class="bg-grid"></div>
-        </div>
+    <!-- Background Animation: direct child of body so it covers the
+         whole viewport (inside .login-container it was only as tall
+         as the card, painting a hard horizontal band). -->
+    <div class="bg-animation">
+        <div class="bg-gradient"></div>
+        <div class="bg-grid"></div>
+    </div>
 
+    <div class="login-container">
         <!-- Login Card -->
         <div class="login-card">
             <div class="login-header">
