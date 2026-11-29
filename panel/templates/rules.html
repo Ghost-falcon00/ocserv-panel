@@ -184,7 +184,7 @@
         }
 
         try {
-            await apiPost('/api/blocking/custom-domain', { domain });
+            await apiPost('/api/blocking/custom', { domain });
             allDomains.push(domain);
             document.getElementById('blocked-count').textContent = allDomains.length;
             renderDomains(allDomains);
@@ -209,7 +209,7 @@
             const clean = domain.replace(/^https?:\/\//, '').replace(/\/$/, '').replace(/^www\./, '');
             if (clean && !allDomains.includes(clean)) {
                 try {
-                    await apiPost('/api/blocking/custom-domain', { domain: clean });
+                    await apiPost('/api/blocking/custom', { domain: clean });
                     allDomains.push(clean);
                     added++;
                 } catch (e) { /* skip */ }
@@ -226,7 +226,7 @@
         if (!confirm(`آیا از حذف ${domain} از بلاک‌لیست مطمئن هستید؟`)) return;
 
         try {
-            await apiDelete(`/api/blocking/custom-domain/${encodeURIComponent(domain)}`);
+            await apiDelete(`/api/blocking/custom/${encodeURIComponent(domain)}`);
             allDomains = allDomains.filter(d => d !== domain);
             document.getElementById('blocked-count').textContent = allDomains.length;
             renderDomains(allDomains);
