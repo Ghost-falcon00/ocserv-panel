@@ -4,6 +4,9 @@ Quota Enforcement Service
 """
 
 import asyncio
+import ipaddress
+import shutil
+import subprocess
 from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +16,23 @@ from services.ocserv import ocserv_service
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Resolve absolute paths for system binaries to prevent FileNotFoundError
+# in systemd services (same pattern as FirewallService).
+CMD_IPTABLES = shutil.which("iptables") or "/sbin/iptables"
+CMD_SS = shutil.which("ss") or "/usr/bin/ss"
+
+
+def _validated_ip(ip) -> str | None:
+    """Return the normalized IP string, or None (with a log line) if
+    the value is not a valid IPv4/IPv6 address. Callers must not run
+    any command -- or write the value anywhere -- when this is None.
+    """
+    try:
+        return str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        logger.warning("Refusing to act on invalid IP %r", ip)
+        return None
 
 
 class QuotaService:
@@ -35,19 +55,30 @@ class QuotaService:
         پیشفرض: 1 روز (86400 ثانیه)
         """
         try:
-            import subprocess
-            
+            # Validate before the IP reaches any file or command:
+            # it comes from ocserv session data, not from us.
+            ip = _validated_ip(ip)
+            if ip is None:
+                return
+
             # Add IP to blocked file (OCServ connect-script will check this)
             with open(self.BLOCKED_FILE, "a") as f:
                 f.write(f"{ip}\n")
-            
-            # Also try iptables as backup
-            cmd = f"iptables -I INPUT -s {ip} -p tcp --dport 443 -j DROP 2>/dev/null || true"
-            subprocess.run(cmd, shell=True, check=False)
-            
+
+            # Also try iptables as backup (argument list, no shell;
+            # stderr silenced and failure tolerated, as before with
+            # "2>/dev/null || true").
+            subprocess.run(
+                [CMD_IPTABLES, "-I", "INPUT", "-s", ip,
+                 "-p", "tcp", "--dport", "443", "-j", "DROP"],
+                check=False, stderr=subprocess.DEVNULL,
+            )
+
             # Kill existing connections
-            kill_cmd = f"ss -K dst {ip} 2>/dev/null || true"
-            subprocess.run(kill_cmd, shell=True, check=False)
+            subprocess.run(
+                [CMD_SS, "-K", "dst", ip],
+                check=False, stderr=subprocess.DEVNULL,
+            )
             
             logger.info(f"Blocked IP {ip} for {seconds} seconds (user: {username})")
             
@@ -82,8 +113,10 @@ class QuotaService:
     async def unblock_ip(self, ip: str) -> bool:
         """رفع بلاک IP - دستی یا خودکار"""
         try:
-            import subprocess
-            
+            ip = _validated_ip(ip)
+            if ip is None:
+                return False
+
             # Remove IP from blocked file
             try:
                 with open(self.BLOCKED_FILE, "r") as f:
@@ -94,10 +127,13 @@ class QuotaService:
                             f.write(line)
             except FileNotFoundError:
                 pass
-            
-            # Remove iptables rule as backup
-            cmd = f"iptables -D INPUT -s {ip} -p tcp --dport 443 -j DROP 2>/dev/null || true"
-            subprocess.run(cmd, shell=True, check=False)
+
+            # Remove iptables rule as backup (argument list, no shell)
+            subprocess.run(
+                [CMD_IPTABLES, "-D", "INPUT", "-s", ip,
+                 "-p", "tcp", "--dport", "443", "-j", "DROP"],
+                check=False, stderr=subprocess.DEVNULL,
+            )
             
             if ip in self._blocked_ips:
                 del self._blocked_ips[ip]
