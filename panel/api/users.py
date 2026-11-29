@@ -14,6 +14,7 @@ from models.database import get_db
 from models.user import User
 from models.admin import Admin
 from services.ocserv import ocserv_service
+from services import vless as vless_service
 from api.auth import get_current_admin
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
@@ -31,6 +32,7 @@ class UserCreate(BaseModel):
     note: Optional[str] = Field(default=None, description="یادداشت")
     group_id: Optional[int] = Field(default=None, description="شناسه گروه")
     reset_period_type: Optional[str] = Field(default="monthly", description="نوع دوره ریست: daily/weekly/monthly")
+    vless_enabled: bool = Field(default=False, description="فعال‌سازی VLESS (Xray)")
 
 
 class UserUpdate(BaseModel):
@@ -43,6 +45,7 @@ class UserUpdate(BaseModel):
     note: Optional[str] = Field(default=None, description="یادداشت")
     group_id: Optional[int] = Field(default=None, description="شناسه گروه")
     reset_period_type: Optional[str] = Field(default=None, description="نوع دوره ریست")
+    vless_enabled: Optional[bool] = Field(default=None, description="فعال/غیرفعال VLESS")
 
 
 class UserResponse(BaseModel):
@@ -193,17 +196,27 @@ async def create_user(
         group_id=user_data.group_id,
         reset_period_type=user_data.reset_period_type or "monthly"
     )
+    # VLESS: اگر فعال خواسته شده، UUID و توکن پورتال همان‌جا ساخته می‌شود
+    if user_data.vless_enabled:
+        new_user.vless_enabled = True
+        new_user.vless_uuid = vless_service.generate_uuid()
+        new_user.config_token = vless_service.generate_config_token()
+
     db.add(new_user)
     await db.commit()
     await db.refresh(new_user)
-    
+
     # Reload with relationships
     from sqlalchemy.orm import selectinload
     stmt = select(User).options(selectinload(User.group)).where(User.id == new_user.id)
     result = await db.execute(stmt)
     loaded_user = result.scalar_one()
-    
-    return loaded_user.to_dict()
+
+    result_dict = loaded_user.to_dict()
+    if user_data.vless_enabled:
+        ok, message = await vless_service.run_xray_sync()
+        result_dict["vless_sync"] = {"ok": ok, "message": message}
+    return result_dict
 
 
 @router.get("/{user_id}")
@@ -289,7 +302,18 @@ async def update_user(
             
     if user_data.reset_period_type is not None:
         user.reset_period_type = user_data.reset_period_type
-    
+
+    # VLESS: تغییر وضعیت، با ساخت UUID/توکن در صورت فعال‌سازی بدون شناسه
+    vless_changed = False
+    if user_data.vless_enabled is not None and user_data.vless_enabled != bool(user.vless_enabled):
+        vless_changed = True
+        user.vless_enabled = user_data.vless_enabled
+        if user_data.vless_enabled:
+            if not user.vless_uuid:
+                user.vless_uuid = vless_service.generate_uuid()
+            if not user.config_token:
+                user.config_token = vless_service.generate_config_token()
+
     await db.commit()
     await db.refresh(user)
     
@@ -302,8 +326,12 @@ async def update_user(
     stmt = select(User).options(selectinload(User.group)).where(User.id == user.id)
     result = await db.execute(stmt)
     loaded_user = result.scalar_one()
-    
-    return loaded_user.to_dict()
+
+    result_dict = loaded_user.to_dict()
+    if vless_changed:
+        ok, message = await vless_service.run_xray_sync()
+        result_dict["vless_sync"] = {"ok": ok, "message": message}
+    return result_dict
 
 
 @router.delete("/{user_id}")
@@ -330,11 +358,17 @@ async def delete_user(
     
     # Delete from OCServ
     await ocserv_service.delete_user(user.username)
-    
+
+    # VLESS: اگر کاربر VLESS داشت، بعد از حذف از دیتابیس Xray همگام شود
+    had_vless = bool(user.vless_enabled)
+
     # Delete from database
     await db.delete(user)
     await db.commit()
-    
+
+    if had_vless:
+        await vless_service.run_xray_sync()
+
     return {"message": f"کاربر {user.username} با موفقیت حذف شد"}
 
 
@@ -482,3 +516,4 @@ async def get_user_traffic(
         "percent": user.traffic_percent,
         "live": live_traffic
     }
+

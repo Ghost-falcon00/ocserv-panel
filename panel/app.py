@@ -7,7 +7,7 @@ import os
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,7 +31,8 @@ from api import (
     blocking_router,
     routes_router,
     groups_router,
-    system_router
+    system_router,
+    vless_router
 )
 from services.logging_service import setup_logging
 
@@ -194,6 +195,7 @@ app.include_router(blocking_router)
 app.include_router(routes_router)
 app.include_router(groups_router)
 app.include_router(system_router)
+app.include_router(vless_router)
 
 
 # ========== Server-side Auth Helper ==========
@@ -284,6 +286,48 @@ async def groups_page(request: Request):
     return templates.TemplateResponse("groups.html", {"request": request})
 
 
+@app.get("/c/{config_token}", response_class=HTMLResponse)
+async def config_portal(request: Request, config_token: str):
+    """
+    پورتال عمومی کانفیگ کاربر — بدون لاگین، فقط با توکن غیرقابل حدس.
+
+    Host-agnostic است: هم از panel.darbedarbot.ir/c/... و هم از
+    assets.darbedarbot.ir/c/... (پروکسی nginx به همین uvicorn) سرو می‌شود.
+    توکن ناشناخته 404 می‌دهد؛ هیچ اطلاعات دیگری از کاربر نمایش داده نمی‌شود.
+    """
+    from sqlalchemy import select
+
+    from models.user import User
+    from services import vless as vless_service
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(User).where(User.config_token == config_token)
+        )
+        user = result.scalar_one_or_none()
+
+    if not user:
+        raise HTTPException(status_code=404, detail="لینک یافت نشد")
+
+    links = (
+        vless_service.build_all_links(user.vless_uuid)
+        if user.vless_enabled and user.vless_uuid else {}
+    )
+    qr = {
+        egress: vless_service.make_qr_data_url(link)
+        for egress, link in links.items()
+    }
+    return templates.TemplateResponse("portal.html", {
+        "request": request,
+        "username": user.username,
+        "configured": vless_service.is_configured(),
+        "links": links,
+        "qr": qr,
+        "labels": vless_service.EGRESS_LABELS_FA,
+        "order": vless_service.EGRESS_ORDER,
+    })
+
+
 # ========== Health Check ==========
 
 @app.get("/health")
@@ -300,3 +344,4 @@ if __name__ == "__main__":
         port=settings.PANEL_PORT,
         reload=settings.DEBUG
     )
+
