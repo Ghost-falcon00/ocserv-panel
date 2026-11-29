@@ -106,6 +106,14 @@ class User(Base):
     telegram_id = Column(BigInteger, nullable=True)  # برای ربات تلگرام
     email = Column(String(255), nullable=True)
     phone = Column(String(20), nullable=True)
+
+    # ═══════════════════════════════════════════════════════════
+    # VLESS (Xray) — یک UUID برای هر کاربر در هر سه خروجی
+    # (مستقیم / وارپ / پروتون) + توکن عمومی پورتال
+    # ═══════════════════════════════════════════════════════════
+    vless_uuid = Column(String(36), unique=True, nullable=True, index=True)
+    vless_enabled = Column(Boolean, default=False)
+    config_token = Column(String(32), unique=True, nullable=True, index=True)
     
     # ═══════════════════════════════════════════════════════════
     # تاریخ‌ها
@@ -283,6 +291,9 @@ class User(Base):
             "is_expired": self.is_expired,
             "is_traffic_exceeded": self.is_traffic_exceeded,
             "can_connect": self.can_connect,
+            "vless_enabled": bool(self.vless_enabled),
+            "vless_uuid": self.vless_uuid,
+            "config_token": self.config_token,
             "note": self.note,
             "group_id": self.group_id,
             "group_name": self.group.name if self.group else None,
@@ -291,3 +302,4 @@ class User(Base):
             "last_connection": self.last_connection.isoformat() if self.last_connection else None,
             "total_connections": self.total_connections,
         }
+
