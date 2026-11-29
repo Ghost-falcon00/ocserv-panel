@@ -790,16 +790,20 @@ setup_firewall() {
     # UFW: Only add ALLOW rules, never disable or reset
     # ═══════════════════════════════════════════════════════════
     if command -v ufw &> /dev/null; then
-        # Make sure SSH is always allowed first!
-        ufw allow 22/tcp > /dev/null 2>&1 || true
+        # Make sure SSH is always allowed first! The host's sshd may
+        # listen on a non-standard port (e.g. 9011): detect it from the
+        # running sshd config, falling back to 22.
+        SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
+        SSH_PORT=${SSH_PORT:-22}
+        ufw allow ${SSH_PORT}/tcp > /dev/null 2>&1 || true
         ufw allow ssh > /dev/null 2>&1 || true
-        
+
         # Then allow our ports
         ufw allow ${OCSERV_PORT}/tcp > /dev/null 2>&1 || true
         ufw allow ${OCSERV_PORT}/udp > /dev/null 2>&1 || true
         ufw allow ${PANEL_PORT}/tcp > /dev/null 2>&1 || true
-        
-        log_info "UFW rules added (SSH: allowed, VPN: ${OCSERV_PORT}, Panel: ${PANEL_PORT})"
+
+        log_info "UFW rules added (SSH ${SSH_PORT}: allowed, VPN: ${OCSERV_PORT}, Panel: ${PANEL_PORT})"
     fi
     
     log_success "Firewall configured (safe mode - existing rules preserved)"
