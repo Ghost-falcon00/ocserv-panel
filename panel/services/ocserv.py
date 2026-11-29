@@ -291,6 +291,28 @@ class OCServService:
 
     # ========== تنظیمات ==========
 
+    @staticmethod
+    def _config_key_of(line: str) -> str | None:
+        """Key token of one ocserv.conf line, or None.
+
+        The key is the first token — up to the first space, tab or
+        ``=`` — and it only counts when a separator follows, so a key
+        only ever matches its own line: ``max-clients`` never matches
+        ``max-clients-per-user``, and comment/blank lines never match.
+        (The old ``startswith(key + ' ') or startswith(key + '=')``
+        check also silently missed tab-separated lines like
+        ``max-clients\\t= 100``, leaving a stale value behind.) A bare
+        flag directive with no separator (e.g. ``predictable-ips``)
+        has no key here, exactly as before.
+        """
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            return None
+        for i, ch in enumerate(stripped):
+            if ch in " \t=":
+                return stripped[:i]
+        return None
+
     async def get_config(self) -> Dict[str, str]:
         """خواندن تنظیمات OCServ - ساپورت هر دو فرمت key=value و key = value"""
         config = {}
@@ -323,7 +345,7 @@ class OCServService:
             new_lines = []
 
             for line in lines:
-                if line.strip().startswith(key + ' ') or line.strip().startswith(key + '='):
+                if self._config_key_of(line) == key:
                     new_lines.append(f"{key} = {value}\n")
                     updated = True
                 else:
