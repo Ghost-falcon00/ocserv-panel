@@ -25,7 +25,12 @@ CMD_SS = settings.SS_PATH
 # One definition of the connection-limit enforcement constants, shared
 # by the ocserv pass and the VLESS pass of check_connection_limits.
 DEFAULT_BLOCK_SECONDS = 86400  # 1 day
-OCSERV_BLOCK_PORTS = (443,)
+# The ocserv TCP port comes from settings (config.py) — the single
+# source of truth (live server: 4443). The iptables rules below are
+# TCP-only, so only the TCP port is blocked here; the UDP/DTLS port
+# needs no rule (a DTLS flow dies with its TCP control channel, and
+# ss -K below kills the live TCP sessions).
+OCSERV_BLOCK_PORTS = (settings.OCSERV_TCP_PORT,)
 VLESS_BLOCK_PORTS = (8444, 8445, 8446)
 DEFAULT_BLOCK_PORTS = OCSERV_BLOCK_PORTS
 # Every port a block can ever use: the fallback when unblock_ip() has
@@ -93,7 +98,7 @@ class QuotaService:
         but the in-memory dict and the scheduled unblock tasks do
         not. Without this the dashboard shows no blocked IPs, a
         re-block duplicates the file line and the iptables rule, and
-        unblock_ip() falls back to port 443 only. The file stores no
+        unblock_ip() falls back to the ocserv TCP port only. The file stores no
         expiry, so reloaded entries get the standard 24h window from
         now, all block ports (the original split is not stored
         either — deleting a rule that was never added is a silent
@@ -194,7 +199,7 @@ class QuotaService:
         """
         بلاک موقت IP با فایل - برای OCServ connect-script
         پیشفرض: 1 روز (86400 ثانیه)
-        ports: پورت‌های TCP که با iptables بلاک می‌شوند؛ پیشفرض (443,)
+        ports: پورت‌های TCP که با iptables بلاک می‌شوند؛ پیشفرض (settings.OCSERV_TCP_PORT,)
         رفتار ocserv را دقیقاً حفظ می‌کند. برای VLESS از (8444, 8445, 8446)
         استفاده می‌شود تا اتصال‌های Xray هم قطع شوند.
         """

@@ -2,10 +2,11 @@
 OCServ Panel Configuration
 تنظیمات پنل مدیریت OCServ
 
-Single source of truth for every path the panel uses. No other panel
-module may hardcode a filesystem path that is defined here: services
-read it from ``settings``, and the standalone scripts under ``scripts/``
-self-locate from ``__file__`` (see ``scripts/panel_hook.py``).
+Single source of truth for every path the panel uses — and for the
+OCServ protocol ports. No other panel module may hardcode a filesystem
+path that is defined here, or an OCServ port: services read them from
+``settings``, and the standalone scripts under ``scripts/`` self-locate
+from ``__file__`` (see ``scripts/panel_hook.py``).
 """
 
 import os
@@ -102,6 +103,16 @@ class Settings(BaseSettings):
     OCSERV_PASSWD_PATH: str = "/etc/ocserv/ocpasswd"
     OCCTL_PATH: str = Field(default_factory=lambda: _which("occtl", "/usr/bin/occtl"))
     OCPASSWD_PATH: str = Field(default_factory=lambda: _which("ocpasswd", "/usr/bin/ocpasswd"))
+
+    # OCServ protocol ports — THE single source of truth for the
+    # ocserv TCP/UDP listener ports (live server: both 4443).
+    # Every ocserv-port use reads these: quota.py's block ports and
+    # the settings catalogue defaults in models/settings.py.
+    # Never spell out an ocserv port as a literal elsewhere.
+    # (The web/HTTPS port 443 is a different port — nginx terminates
+    # TLS on 443; it is NOT this setting.)
+    OCSERV_TCP_PORT: int = 4443
+    OCSERV_UDP_PORT: int = 4443
 
     # System binaries used by the services (resolved once, here).
     SYSTEMCTL_PATH: str = Field(default_factory=lambda: _which("systemctl", "/bin/systemctl"))

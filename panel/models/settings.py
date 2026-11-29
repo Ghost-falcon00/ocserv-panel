@@ -5,6 +5,7 @@ System Settings Model
 
 from sqlalchemy import Column, Integer, String, Text
 from .database import Base
+from config import settings
 
 
 class SystemSettings(Base):
@@ -31,15 +32,20 @@ DEFAULT_SETTINGS = {
     # ═══════════════════════════════════════════════════════════
     # تنظیمات شبکه (Network)
     # ═══════════════════════════════════════════════════════════
+    # The catalogue defaults for the ocserv ports come from config.py
+    # (settings.OCSERV_TCP_PORT / OCSERV_UDP_PORT) — the single source
+    # of truth — so a fresh database seeds the same ports the code
+    # enforces. These values are only the seed; the DB row (and
+    # ocserv.conf, via update_setting) is what an admin later edits.
     "tcp_port": {
-        "value": "4443",
-        "description": "پورت TCP برای اتصال - پیشنهاد: 443 یا 4443",
+        "value": str(settings.OCSERV_TCP_PORT),
+        "description": "پورت TCP برای اتصال - پیش‌فرض: 4443",
         "category": "network",
         "config_key": "tcp-port",
         "value_type": "number"
     },
     "udp_port": {
-        "value": "4443",
+        "value": str(settings.OCSERV_UDP_PORT),
         "description": "پورت UDP برای DTLS - سرعت بالاتر با UDP",
         "category": "network",
         "config_key": "udp-port",
