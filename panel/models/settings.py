@@ -201,7 +201,7 @@ DEFAULT_SETTINGS = {
         "value_type": "boolean"
     },
     "tls_priorities": {
-        "value": "PERFORMANCE:%SERVER_PRECEDENCE:%COMPAT:-VERS-SSL3.0:-VERS-TLS1.0",
+        "value": "\"PERFORMANCE:%SERVER_PRECEDENCE:%COMPAT:-VERS-SSL3.0:-VERS-TLS1.0\"",
         "description": "اولویت‌های TLS - این تنظیم بهینه برای سرعت و امنیته",
         "category": "security",
         "config_key": "tls-priorities",
@@ -212,7 +212,7 @@ DEFAULT_SETTINGS = {
     # تنظیمات عملکرد (Performance)
     # ═══════════════════════════════════════════════════════════
     "output_buffer": {
-        "value": "23000",
+        "value": "32768",
         "description": "اندازه بافر خروجی (bytes) - تأثیر زیاد روی سرعت",
         "category": "performance",
         "config_key": "output-buffer",
@@ -240,7 +240,7 @@ DEFAULT_SETTINGS = {
         "value_type": "boolean"
     },
     "no_compress_limit": {
-        "value": "256",
+        "value": "64",
         "description": "حداقل اندازه پکت برای فشرده‌سازی",
         "category": "performance",
         "config_key": "no-compress-limit",
@@ -265,7 +265,7 @@ DEFAULT_SETTINGS = {
         "value_type": "boolean"
     },
     "isolate_workers": {
-        "value": "true",
+        "value": "false",
         "description": "جداسازی پردازش‌ها - امنیت بالاتر",
         "category": "compatibility",
         "config_key": "isolate-workers",
@@ -289,3 +289,4 @@ SETTING_CATEGORIES = {
     "performance": "عملکرد",
     "compatibility": "سازگاری"
 }
+
