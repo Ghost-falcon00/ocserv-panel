@@ -95,12 +95,34 @@
 
 {% block scripts %}
 <script>
+    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
+    if (typeof escapeHtml !== 'function') {
+        var escapeHtml = function (value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+    }
+
+    // Allow only a hex color (e.g. #6366f1) in a style attribute; anything else falls back.
+    function safeHexColor(color) {
+        return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
+    }
+
     let allDomains = [];
 
     document.addEventListener('DOMContentLoaded', () => {
         checkAuth();
         loadBlockedDomains();
         loadGroupRules();
+
+        // Delegated handler for the domains list (domain travels via
+        // data-domain, never interpolated into an onclick handler).
+        document.getElementById('domains-list').addEventListener('click', (event) => {
+            const btn = event.target.closest('[data-action="remove"]');
+            if (!btn) return;
+            removeDomain(btn.dataset.domain || '');
+        });
     });
 
     async function loadBlockedDomains() {
@@ -133,16 +155,16 @@
         }
 
         container.innerHTML = domains.map(domain => `
-            <div class="domain-item" data-domain="${domain}">
+            <div class="domain-item" data-domain="${escapeHtml(domain)}">
                 <div class="domain-info">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;color:var(--danger);">
                         <circle cx="12" cy="12" r="10"/>
                         <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
                     </svg>
-                    <span class="domain-name">${domain}</span>
-                    <span class="domain-sub">*.${domain}</span>
+                    <span class="domain-name">${escapeHtml(domain)}</span>
+                    <span class="domain-sub">*.${escapeHtml(domain)}</span>
                 </div>
-                <button class="btn-icon danger" onclick="removeDomain('${domain}')" title="حذف">
+                <button class="btn-icon danger" data-action="remove" data-domain="${escapeHtml(domain)}" title="حذف">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <polyline points="3 6 5 6 21 6"/>
                         <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -181,9 +203,9 @@
             document.getElementById('blocked-count').textContent = allDomains.length;
             renderDomains(allDomains);
             input.value = '';
-            showToast(`دامنه ${domain} بلاک شد`, 'success');
+            showToast(`دامنه ${escapeHtml(domain)} بلاک شد`, 'success');
         } catch (error) {
-            showToast(error.message || 'خطا در افزودن دامنه', 'error');
+            showToast(escapeHtml(error.message || 'خطا در افزودن دامنه'), 'error');
         }
     }
 
@@ -222,7 +244,7 @@
             allDomains = allDomains.filter(d => d !== domain);
             document.getElementById('blocked-count').textContent = allDomains.length;
             renderDomains(allDomains);
-            showToast(`دامنه ${domain} از بلاک‌لیست حذف شد`, 'success');
+            showToast(`دامنه ${escapeHtml(domain)} از بلاک‌لیست حذف شد`, 'success');
         } catch (error) {
             showToast('خطا در حذف دامنه', 'error');
         }
@@ -244,14 +266,14 @@
             container.innerHTML = data.groups.map(group => `
                 <div class="group-rule-item">
                     <div class="group-rule-header">
-                        <span class="group-color-dot" style="background:${group.color}"></span>
-                        <strong>${group.name}</strong>
+                        <span class="group-color-dot" style="background:${safeHexColor(group.color)}"></span>
+                        <strong>${escapeHtml(group.name)}</strong>
                         <span class="badge">${group.blocked_domains_count} دامنه</span>
                         <span class="text-muted" style="margin-right:auto;">${group.user_count} کاربر</span>
                     </div>
                     ${group.blocked_domains && group.blocked_domains.length > 0 ? `
                         <div class="group-domains-preview">
-                            ${group.blocked_domains.slice(0, 5).map(d => `<span class="domain-tag">${d}</span>`).join('')}
+                            ${group.blocked_domains.slice(0, 5).map(d => `<span class="domain-tag">${escapeHtml(d)}</span>`).join('')}
                             ${group.blocked_domains.length > 5 ? `<span class="domain-tag more">+${group.blocked_domains.length - 5} بیشتر</span>` : ''}
                         </div>
                     ` : ''}
