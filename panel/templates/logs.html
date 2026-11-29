@@ -88,6 +88,15 @@
 
 {% block scripts %}
 <script>
+    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
+    if (typeof escapeHtml !== 'function') {
+        var escapeHtml = function (value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+    }
+
     let currentPage = 1;
 
     document.addEventListener('DOMContentLoaded', () => {
@@ -139,10 +148,10 @@
         tbody.innerHTML = logs.map(log => `
         <tr>
             <td>
-                <span class="user-link">${log.username}</span>
+                <span class="user-link">${escapeHtml(log.username)}</span>
             </td>
-            <td>${log.client_ip || '-'}</td>
-            <td>${log.vpn_ip || '-'}</td>
+            <td>${escapeHtml(log.client_ip || '-')}</td>
+            <td>${escapeHtml(log.vpn_ip || '-')}</td>
             <td>${formatDateTime(log.connected_at)}</td>
             <td>${log.disconnected_at ? formatDateTime(log.disconnected_at) : '<span class="status-badge online">آنلاین</span>'}</td>
             <td>${formatDuration(log.duration_seconds)}</td>
@@ -216,11 +225,11 @@
 
     async function cleanupLogs() {
         const days = prompt('حذف لاگ‌های قدیمی‌تر از چند روز؟', '30');
-        if (!days) return;
+        if (!days || isNaN(Number(days))) return;
 
         try {
-            const result = await apiDelete(`/api/logs/cleanup?days=${days}`);
-            showToast(result.message, 'success');
+            const result = await apiDelete(`/api/logs/cleanup?days=${encodeURIComponent(days)}`);
+            showToast(escapeHtml(result.message), 'success');
             loadLogs();
             loadStats();
         } catch (error) {
