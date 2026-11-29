@@ -132,6 +132,9 @@ body {
     line-height: 1.6;
     min-height: 100vh;
     direction: rtl;
+    /* Safety net: never let a wide child force horizontal page scroll
+       on a phone; the offending element itself is fixed, not hidden. */
+    overflow-x: hidden;
 }
 
 a {
@@ -1489,6 +1492,7 @@ textarea:focus {
 /* ========== Login Page ========== */
 .login-page {
     min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1499,9 +1503,14 @@ textarea:focus {
 }
 
 .bg-animation {
-    position: absolute;
+    /* Fixed to the viewport, NOT absolute inside .login-container:
+       the container is only as tall as the card, so absolute inset:0
+       painted the glow/grid as a hard horizontal band with black bars
+       above and below it. Fixed + inset:0 covers the whole screen. */
+    position: fixed;
     inset: 0;
     z-index: 0;
+    pointer-events: none;
 }
 
 .bg-gradient {
@@ -1518,6 +1527,9 @@ textarea:focus {
         linear-gradient(90deg, rgba(0, 229, 160, 0.05) 1px, transparent 1px);
     background-size: 50px 50px;
     opacity: 0.5;
+    /* Fade the grid out toward the edges so it never ends in a hard line */
+    -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 50%, #000 30%, transparent 78%);
+    mask-image: radial-gradient(ellipse 90% 80% at 50% 50%, #000 30%, transparent 78%);
 }
 
 .login-container {
@@ -1700,9 +1712,24 @@ textarea:focus {
     background: #052e22;
 }
 
+.remember-label {
+    white-space: nowrap;
+    min-width: 0;
+}
+
 .remember-label small {
     color: var(--text-muted);
     font-size: 0.8rem;
+}
+
+/* ROOT CAUSE of the clipped/overlapping switch: the generic rule
+   `.form-group label { display: block }` (specificity 0,1,1) beats
+   `.remember-switch { display: flex }` (0,1,0), because the label sits
+   inside .form-group.remember-row — so the track and the text stacked
+   as block boxes instead of a flex row. Restore the row explicitly. */
+.form-group label.remember-switch {
+    display: flex;
+    margin-bottom: 0;
 }
 
 .login-btn {
@@ -1796,6 +1823,8 @@ textarea:focus {
     .sidebar {
         transform: translateX(100%);
         transition: transform var(--transition-normal);
+        /* Never cover the whole phone screen */
+        width: min(280px, 85vw);
     }
 
     .sidebar.active {
@@ -1881,6 +1910,14 @@ textarea:focus {
         width: calc(100vw - 32px);
         max-width: none;
         margin: 0 16px;
+        max-height: calc(100dvh - 32px);
+        overflow-y: auto;
+    }
+
+    #toast-container {
+        left: 12px;
+        bottom: 12px;
+        max-width: calc(100vw - 24px);
     }
 
     .login-card {
@@ -1923,6 +1960,16 @@ textarea:focus {
 
     .user-name {
         display: none;
+    }
+
+    .login-page {
+        padding: 12px;
+    }
+
+    .login-header h1.wordmark {
+        /* 1.6rem + 0.35em letter-spacing overflows a 360px viewport */
+        font-size: 1.3rem;
+        letter-spacing: 0.22em;
     }
 
     .login-header {
