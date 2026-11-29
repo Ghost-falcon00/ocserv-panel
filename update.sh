@@ -1,5 +1,5 @@
 #!/bin/bash
-# OCServ Panel Auto-Updater Script
+# Ghost Panel Auto-Updater Script
 # Run from the repo root (the panel service spawns it there). PANEL_DIR is
 # derived from this script's own location so the install path lives in one
 # place; override it with the PANEL_DIR environment variable if the panel
@@ -89,4 +89,4 @@ apt-get install -y python3-pip python3-venv sqlite3 git curl ipset > /dev/null 2
 ./venv/bin/pip install -r panel/requirements.txt > /dev/null 2>&1
 
 # Restart the service (this script is spawned by the service, so we use nohup style)
-systemctl restart ocserv-panel
+systemctl restart ghost-panel
