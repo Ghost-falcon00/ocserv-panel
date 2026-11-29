@@ -45,8 +45,11 @@ ACCESS_LOG = os.environ.get(
     "XRAY_ACCESS_LOG", "/var/log/xray/access.log"
 )
 # پنجره آنلاین بودن (ثانیه) و تعداد خط‌های انتهای لاگ که خوانده می‌شود.
+# ۳۰۰۰ خط در ترافیک بالا کمتر از پنجره ۹۰ ثانیه را پوشش می‌داد و
+# کاربران آنلاین جا می‌ماندند؛ ۲۰۰۰۰ خط هنوز خواندنی محدود و ارزان
+# است (چند مگابایت) و پنجره را در عمل کامل می‌کند.
 WINDOW_SECONDS = int(os.environ.get("XRAY_ONLINE_WINDOW_SECONDS", "90"))
-TAIL_LINES = int(os.environ.get("XRAY_ONLINE_TAIL_LINES", "3000"))
+TAIL_LINES = int(os.environ.get("XRAY_ONLINE_TAIL_LINES", "20000"))
 
 # timestamp + مبدأ (IP:port) + email کاربر در انتهای خط.
 # مبدأ IPv6 به‌صورت [ip]:port می‌آید؛ براکت‌ها موقع استخراج حذف می‌شوند.
@@ -61,10 +64,18 @@ def parse_source_ip(raw: str) -> str:
     خط‌های UDP روی VLESS مبدأ را به‌صورت «tcp:<ip>:<port>» می‌نویسند —
     پیشوند transport را حذف می‌کنیم. فقط یک IP واقعی برگردانده می‌شود؛
     در غیر این صورت رشته خالی (خط نادیده گرفته می‌شود).
+
+    ترتیب مهم است: پیشوند باید پیش از جدا کردن host و port حذف شود،
+    وگرنه برای IPv6 براکت‌دار («tcp:[2001:db8::1]:443») اول rsplit
+    براکت بسته را می‌خورد و «[2001:db8::1» باقی می‌ماند که IP معتبری
+    نیست.
     """
+    raw = raw.strip()
+    for prefix in ("tcp:", "udp:"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+            break
     host = raw.rsplit(":", 1)[0].strip("[]")
-    if host.startswith("tcp:") or host.startswith("udp:"):
-        host = host.split(":", 1)[1]
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
