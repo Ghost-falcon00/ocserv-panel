@@ -58,6 +58,12 @@ def _vless_payload(request: Request, user: User, sync: dict | None = None) -> di
         "portal_url": _portal_url(request, user),
         "configured": vless_service.is_configured(),
         "links": links,
+        # QR data URLs ride along so POST responses (toggle/regenerate)
+        # render the same section as GET without an extra round-trip.
+        "qr": {
+            egress: vless_service.make_qr_data_url(link)
+            for egress, link in links.items()
+        },
     }
     if sync is not None:
         payload["vless_sync"] = sync
@@ -79,12 +85,7 @@ async def get_user_vless(
 ):
     """دریافت لینک‌های VLESS کاربر (هر سه خروجی + لینک پورتال + QR)."""
     user = await _get_user_or_404(user_id, db)
-    payload = _vless_payload(request, user)
-    payload["qr"] = {
-        egress: vless_service.make_qr_data_url(link)
-        for egress, link in payload["links"].items()
-    }
-    return payload
+    return _vless_payload(request, user)
 
 
 @router.post("/{user_id}/vless")
