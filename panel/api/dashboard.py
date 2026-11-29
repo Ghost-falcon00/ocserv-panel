@@ -275,6 +275,35 @@ async def get_live_traffic(
         if conn.get('client_ip'):
             user_data[username]['client_ips'].append(conn.get('client_ip'))
 
+    # VLESS-only users have no ocserv session, so without this they are
+    # invisible here — same merge as get_online_users. Their rx/tx and
+    # speeds stay 0: the Xray access log carries no byte counters, and
+    # ocserv_service.get_user_traffic returns zeros for them below.
+    vless_map = await get_xray_online()
+    vless_result = await db.execute(
+        select(User).where(User.vless_enabled == True, User.is_online == True)
+    )
+    for vuser in vless_result.scalars().all():
+        info = vless_map.get(vuser.username) or {}
+        ips = info.get("ips") or []
+        if vuser.username in user_data:
+            # Dual (ocserv + VLESS): no separate row, just merge the IPs.
+            for ip in ips:
+                if ip and ip not in user_data[vuser.username]['client_ips']:
+                    user_data[vuser.username]['client_ips'].append(ip)
+        else:
+            user_data[vuser.username] = {
+                'username': vuser.username,
+                'connections': [
+                    {
+                        'connected_at': info.get("last_seen") or "",
+                        'client_ip': ips[0] if ips else "",
+                    }
+                    for _ in range(info.get("connections") or 1)
+                ],
+                'client_ips': list(ips),
+            }
+
     # One query for all online users (was one query per user).
     # User.username is unique, so the map lookup below is exactly the
     # old scalar_one_or_none() per username, including None for a
