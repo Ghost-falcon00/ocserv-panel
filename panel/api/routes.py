@@ -5,8 +5,9 @@ Routes API
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Literal, Optional
 import aiofiles
+import ipaddress
 import os
 import re
 from api.auth import get_current_admin
@@ -22,7 +23,10 @@ router = APIRouter(prefix="/api/routes", tags=["routes"])
 class RouteItem(BaseModel):
     network: str  # مثال: 192.168.1.0/24 یا 192.168.1.0
     netmask: Optional[str] = None  # مثال: 255.255.255.0
-    type: str = "route"  # route یا no-route
+    # Only the two values the code actually uses ("route" goes to the
+    # routes list, "no-route" to the no-routes list). Anything else is
+    # rejected by pydantic with a 422 before it can reach the config.
+    type: Literal["route", "no-route"] = "route"  # route یا no-route
 
 
 class RouteListResponse(BaseModel):
@@ -66,12 +70,12 @@ async def read_current_routes() -> dict:
 def parse_route(value: str, route_type: str) -> dict:
     """پارس کردن یک خط روت"""
     # Format: network/mask or network/netmask
-    parts = value.split('/')
-    network = parts[0]
-    
+    parts = value.strip().split('/')
+    network = parts[0].strip()
+
     netmask = None
     if len(parts) > 1:
-        netmask = parts[1]
+        netmask = parts[1].strip() or None
     
     return {
         "network": network,
@@ -82,13 +86,46 @@ def parse_route(value: str, route_type: str) -> dict:
 
 def format_route(route: dict) -> str:
     """فرمت کردن روت برای کانفیگ"""
-    if route.get("netmask"):
-        return f"{route['network']}/{route['netmask']}"
-    return route['network']
+    network = str(route.get("network", "")).strip()
+    netmask = route.get("netmask")
+    netmask = str(netmask).strip() if netmask is not None else ""
+    # A newline or any other control character in either part would
+    # let a value break out of its own line in ocserv.conf, so refuse
+    # it here instead of writing it.
+    for part in (network, netmask):
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in part):
+            raise ValueError("control characters are not allowed in a route")
+    if netmask:
+        return f"{network}/{netmask}"
+    return network
 
 
 async def update_config_routes(routes: list, no_routes: list) -> bool:
     """بروزرسانی روت‌ها در کانفیگ"""
+    # Defense in depth: validate and normalize EVERYTHING before the
+    # config file is touched, so no caller -- endpoint, preset or
+    # future code -- can write an unvalidated or newline-bearing value
+    # into ocserv.conf.
+    def _clean(route_list: list) -> List[str]:
+        cleaned = []
+        for route in route_list:
+            try:
+                formatted = format_route(route)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid network: control characters are not allowed",
+                )
+            if not validate_network(formatted):
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid network: {formatted}"
+                )
+            cleaned.append(formatted)
+        return cleaned
+
+    clean_routes = _clean(routes)
+    clean_no_routes = _clean(no_routes)
+
     try:
         async with aiofiles.open(OCSERV_CONFIG, 'r') as f:
             lines = (await f.read()).split('\n')
@@ -103,13 +140,13 @@ async def update_config_routes(routes: list, no_routes: list) -> bool:
         # اضافه کردن روت‌های جدید
         new_lines.append('')
         new_lines.append('# Routes')
-        for route in routes:
-            new_lines.append(f"route = {format_route(route)}")
-        
+        for formatted in clean_routes:
+            new_lines.append(f"route = {formatted}")
+
         new_lines.append('')
         new_lines.append('# No-Routes (bypass VPN)')
-        for route in no_routes:
-            new_lines.append(f"no-route = {format_route(route)}")
+        for formatted in clean_no_routes:
+            new_lines.append(f"no-route = {formatted}")
         
         async with aiofiles.open(OCSERV_CONFIG, 'w') as f:
             await f.write('\n'.join(new_lines))
@@ -121,22 +158,46 @@ async def update_config_routes(routes: list, no_routes: list) -> bool:
 
 
 def validate_network(network: str) -> bool:
-    """اعتبارسنجی آدرس شبکه"""
-    # IPv4 pattern
-    ipv4 = r'^(\d{1,3}\.){3}\d{1,3}$'
-    # CIDR pattern
-    cidr = r'^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
-    # Network/Netmask pattern
-    netmask = r'^(\d{1,3}\.){3}\d{1,3}/(\d{1,3}\.){3}\d{1,3}$'
-    
-    if network == 'default':
+    """اعتبارسنجی آدرس شبکه
+
+    Accepts only: a bare IPv4 address, an IPv4 CIDR (``/0``-``/32``)
+    or an IPv4 address with a dotted netmask, plus the ocserv
+    keyword ``default``. Anything with a newline or any other control
+    character is rejected outright. The old regexes accepted
+    ``999.999.999.999`` and ``/99``; ``ipaddress`` rejects both.
+    """
+    if not isinstance(network, str) or not network:
+        return False
+
+    # Newline, carriage return, NUL and every other control character:
+    # reject before any parsing, so no such byte can ever reach the
+    # config file (e.g. "10.0.0.0/24\nroute = 0.0.0.0/0").
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in network):
+        return False
+
+    value = network.strip()
+    if not value:
+        return False
+
+    if value == 'default':
         return True
-    
-    return bool(
-        re.match(ipv4, network) or 
-        re.match(cidr, network) or
-        re.match(netmask, network)
-    )
+
+    # Only digits, dots and one slash may appear; this fullmatch also
+    # keeps out IPv6 (not supported by these routes), spaces, quotes
+    # and any other smuggled syntax.
+    if not re.fullmatch(r"[0-9./]+", value):
+        return False
+
+    try:
+        # strict=False allows a host address with a prefix
+        # ("192.168.1.5/24"); it raises ValueError for out-of-range
+        # octets (999.999.999.999), out-of-range prefixes (/99) and
+        # malformed masks -- all of which the old regexes let through.
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+
+    return True
 
 
 # ═══════════════════════════════════════════════════════════
@@ -156,14 +217,18 @@ async def add_route(
     admin = Depends(get_current_admin)
 ):
     """اضافه کردن روت جدید"""
-    if not validate_network(f"{route.network}/{route.netmask}" if route.netmask else route.network):
+    # Normalize (strip) before validating and storing, so surrounding
+    # whitespace can never reach the config file.
+    network = route.network.strip()
+    netmask = route.netmask.strip() if route.netmask else None
+    if not validate_network(f"{network}/{netmask}" if netmask else network):
         raise HTTPException(status_code=400, detail="Invalid network format")
-    
+
     current = await read_current_routes()
-    
+
     new_route = {
-        "network": route.network,
-        "netmask": route.netmask,
+        "network": network,
+        "netmask": netmask,
         "type": route.type
     }
     
@@ -176,7 +241,7 @@ async def add_route(
     
     return {
         "success": True,
-        "message": f"روت {route.network} اضافه شد",
+        "message": f"روت {network} اضافه شد",
         "note": "برای اعمال تغییرات، سرور را restart کنید"
     }
 
@@ -184,10 +249,11 @@ async def add_route(
 @router.delete("/route")
 async def remove_route(
     network: str,
-    route_type: str = "route",
+    route_type: Literal["route", "no-route"] = "route",
     admin = Depends(get_current_admin)
 ):
     """حذف یک روت"""
+    network = network.strip()
     current = await read_current_routes()
     
     if route_type == "route":
@@ -214,12 +280,14 @@ async def update_all_routes(
     no_route_list = []
     
     for r in routes:
-        if not validate_network(f"{r.network}/{r.netmask}" if r.netmask else r.network):
-            raise HTTPException(status_code=400, detail=f"Invalid network: {r.network}")
-        
+        network = r.network.strip()
+        netmask = r.netmask.strip() if r.netmask else None
+        if not validate_network(f"{network}/{netmask}" if netmask else network):
+            raise HTTPException(status_code=400, detail=f"Invalid network: {network}")
+
         route_dict = {
-            "network": r.network,
-            "netmask": r.netmask,
+            "network": network,
+            "netmask": netmask,
             "type": r.type
         }
         
