@@ -39,3 +39,8 @@ build/
 # Temp
 tmp/
 temp/
+
+# Certificates, private keys and VPN password files
+*.pem
+*.key
+ocpasswd
