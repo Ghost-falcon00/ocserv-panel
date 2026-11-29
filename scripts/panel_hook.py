@@ -92,12 +92,26 @@ def setup_logging(name: str = "ocserv-hook") -> logging.Logger:
     This is the logging setup on_connect.py used to configure inline;
     on_disconnect.py had none at all (its errors were swallowed
     silently). Both hooks now share it.
+
+    A failure to open the log file must never fail the hook itself:
+    on_connect.py calls this at import time, outside the try: that
+    guards main(), so an exception here would exit non-zero and ocserv
+    would refuse the connection — the opposite of the hook's fail-open
+    contract. On any logging-setup failure, fall back to stderr.
     """
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
-    logging.basicConfig(filename=str(LOG_FILE), level=logging.DEBUG, format=_LOG_FORMAT)
+    try:
+        logging.basicConfig(filename=str(LOG_FILE), level=logging.DEBUG, format=_LOG_FORMAT)
+    except Exception:
+        # Log file cannot be opened (read-only fs, bad perms, ...):
+        # log to stderr instead so the hook keeps running.
+        try:
+            logging.basicConfig(stream=sys.stderr, level=logging.DEBUG, format=_LOG_FORMAT)
+        except Exception:
+            pass
     return logging.getLogger(name)
 
 
