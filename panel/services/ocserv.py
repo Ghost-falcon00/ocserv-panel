@@ -4,11 +4,13 @@ OCServ Service
 """
 
 import asyncio
-import subprocess
-import re
-from typing import Optional, List, Dict, Any
-from config import settings
 import logging
+import re
+from typing import Any, Dict, List
+
+import aiofiles
+
+from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -17,23 +19,46 @@ class OCServService:
     """
     سرویس ارتباط با OCServ
     کنترل سرور، مدیریت کاربران، و دریافت آمار
+
+    Every external command goes through :meth:`_run_command`; every
+    boolean-returning command goes through :meth:`_run_ok`. No method
+    builds its own subprocess call or its own try/except/log boilerplate.
+    Binary paths are read from ``settings`` on each access (not snapshotted
+    in ``__init__``), so an env/.env override actually takes effect.
     """
-    
-    def __init__(self):
-        self.occtl = settings.OCCTL_PATH
-        self.ocpasswd = settings.OCPASSWD_PATH
-        self.passwd_file = settings.OCSERV_PASSWD_PATH
-        self.config_file = settings.OCSERV_CONFIG_PATH
-    
-    async def _run_command(self, cmd: List[str]) -> tuple[int, str, str]:
+
+    @property
+    def occtl(self) -> str:
+        return settings.OCCTL_PATH
+
+    @property
+    def ocpasswd(self) -> str:
+        return settings.OCPASSWD_PATH
+
+    @property
+    def passwd_file(self) -> str:
+        return settings.OCSERV_PASSWD_PATH
+
+    @property
+    def config_file(self) -> str:
+        return settings.OCSERV_CONFIG_PATH
+
+    @property
+    def systemctl(self) -> str:
+        return settings.SYSTEMCTL_PATH
+
+    async def _run_command(
+        self, cmd: List[str], stdin_data: bytes | None = None
+    ) -> tuple[int, str, str]:
         """اجرای دستور و برگرداندن نتیجه"""
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE if stdin_data is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, stderr = await process.communicate()
+            stdout, stderr = await process.communicate(input=stdin_data)
             return (
                 process.returncode,
                 stdout.decode('utf-8', errors='ignore'),
@@ -42,105 +67,100 @@ class OCServService:
         except Exception as e:
             logger.error(f"Command execution failed: {e}")
             return (-1, "", str(e))
-    
+
+    async def _run_ok(self, cmd: List[str], action: str, target: str = "") -> bool:
+        """Run a command whose only result is success/failure.
+
+        ``action``/``target`` exist only for the log line, e.g.
+        ``_run_ok(cmd, "locking user", username)``. Callers no longer
+        repeat the try/except + ``returncode == 0`` pattern.
+        """
+        try:
+            returncode, _, stderr = await self._run_command(cmd)
+            if returncode == 0:
+                return True
+            logger.error(f"Failed {action} {target}: {stderr}".rstrip())
+            return False
+        except Exception as e:
+            logger.error(f"Error {action} {target}: {e}")
+            return False
+
     # ========== مدیریت کاربران ==========
-    
+
     async def add_user(self, username: str, password: str) -> bool:
         """
         افزودن کاربر جدید به OCServ
         از ocpasswd برای مدیریت فایل رمز عبور استفاده می‌کند
         """
+        # -c flag is always required to specify password file path
+        cmd = [self.ocpasswd, "-c", self.passwd_file, username]
+        # Use stdin to pass password (more reliable than echo)
+        password_input = f"{password}\n{password}\n".encode()
         try:
-            import os
-            # -c flag is always required to specify password file path
-            cmd = [self.ocpasswd, "-c", self.passwd_file, username]
-            
-            # Use stdin to pass password (more reliable than echo)
-            password_input = f"{password}\n{password}\n"
-            
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await process.communicate(input=password_input.encode())
-            
-            if process.returncode == 0:
+            returncode, _, stderr = await self._run_command(cmd, stdin_data=password_input)
+            if returncode == 0:
                 logger.info(f"User {username} added successfully")
                 return True
-            else:
-                logger.error(f"Failed to add user {username}: {stderr.decode()}")
-                return False
+            logger.error(f"Failed to add user {username}: {stderr}")
+            return False
         except Exception as e:
             logger.error(f"Error adding user {username}: {e}")
             return False
-    
+
     async def delete_user(self, username: str) -> bool:
         """حذف کاربر از OCServ"""
-        try:
-            # -c flag is required to specify password file path
-            cmd = [self.ocpasswd, "-c", self.passwd_file, "-d", username]
-            returncode, _, stderr = await self._run_command(cmd)
-            
-            if returncode == 0:
-                logger.info(f"User {username} deleted successfully")
-                return True
-            else:
-                logger.error(f"Failed to delete user {username}: {stderr}")
-                return False
-        except Exception as e:
-            logger.error(f"Error deleting user {username}: {e}")
-            return False
-    
+        # -c flag is required to specify password file path
+        ok = await self._run_ok(
+            [self.ocpasswd, "-c", self.passwd_file, "-d", username],
+            "deleting user", username,
+        )
+        if ok:
+            logger.info(f"User {username} deleted successfully")
+        return ok
+
     async def update_password(self, username: str, new_password: str) -> bool:
         """تغییر رمز عبور کاربر"""
         # ابتدا حذف و سپس اضافه کردن مجدد
         await self.delete_user(username)
         return await self.add_user(username, new_password)
-    
+
     async def lock_user(self, username: str) -> bool:
         """قفل کردن کاربر (غیرفعال کردن)"""
-        try:
-            cmd = [self.ocpasswd, "-c", self.passwd_file, "-l", username]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error locking user {username}: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.ocpasswd, "-c", self.passwd_file, "-l", username],
+            "locking user", username,
+        )
+
     async def unlock_user(self, username: str) -> bool:
         """باز کردن قفل کاربر (فعال کردن)"""
-        try:
-            cmd = [self.ocpasswd, "-c", self.passwd_file, "-u", username]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error unlocking user {username}: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.ocpasswd, "-c", self.passwd_file, "-u", username],
+            "unlocking user", username,
+        )
+
     # ========== کاربران آنلاین ==========
-    
+
     async def get_online_users(self) -> List[Dict[str, Any]]:
         """
         دریافت لیست کاربران آنلاین
         پارس کردن خروجی occtl show users
         """
         try:
-            cmd = [self.occtl, "show", "users"]
-            returncode, stdout, _ = await self._run_command(cmd)
-            
+            returncode, stdout, _ = await self._run_command(
+                [self.occtl, "show", "users"]
+            )
+
             if returncode != 0:
                 return []
-            
+
             users = []
             lines = stdout.strip().split('\n')
-            
+
             # Skip header line
             for line in lines[1:]:
                 if not line.strip():
                     continue
-                    
+
                 parts = line.split()
                 if len(parts) >= 7:
                     user = {
@@ -154,77 +174,73 @@ class OCServService:
                         "tx": 0
                     }
                     users.append(user)
-            
+
             return users
         except Exception as e:
             logger.error(f"Error getting online users: {e}")
             return []
-    
+
     async def disconnect_user(self, username: str) -> bool:
         """قطع اتصال کاربر"""
-        try:
-            cmd = [self.occtl, "disconnect", "user", username]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error disconnecting user {username}: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.occtl, "disconnect", "user", username],
+            "disconnecting user", username,
+        )
+
     async def disconnect_by_id(self, session_id: int) -> bool:
         """قطع اتصال با شناسه نشست"""
-        try:
-            cmd = [self.occtl, "disconnect", "id", str(session_id)]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error disconnecting session {session_id}: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.occtl, "disconnect", "id", str(session_id)],
+            "disconnecting session", str(session_id),
+        )
+
     # ========== آمار و وضعیت ==========
-    
+
     async def get_status(self) -> Dict[str, Any]:
         """دریافت وضعیت سرور"""
         try:
-            cmd = [self.occtl, "show", "status"]
-            returncode, stdout, _ = await self._run_command(cmd)
-            
+            returncode, stdout, _ = await self._run_command(
+                [self.occtl, "show", "status"]
+            )
+
             if returncode != 0:
                 return {"status": "error", "online": False}
-            
+
             status = {
                 "status": "running",
                 "online": True,
                 "raw": stdout
             }
-            
+
             # Parse status output
             for line in stdout.split('\n'):
                 if ':' in line:
                     key, value = line.split(':', 1)
                     key = key.strip().lower().replace(' ', '_')
                     status[key] = value.strip()
-            
+
             return status
         except Exception as e:
             logger.error(f"Error getting status: {e}")
             return {"status": "error", "online": False, "error": str(e)}
-    
+
     async def get_user_traffic(self, username: str) -> Dict[str, int]:
         """دریافت ترافیک یک کاربر خاص"""
         try:
-            cmd = [self.occtl, "show", "user", username]
-            returncode, stdout, _ = await self._run_command(cmd)
-            
+            returncode, stdout, _ = await self._run_command(
+                [self.occtl, "show", "user", username]
+            )
+
             if returncode != 0:
                 return {"rx": 0, "tx": 0}
-            
+
             rx, tx = 0, 0
-            
+
             # Format: "        RX: 57634326 (57.6 MB)   TX: 4155174941 (4.2 GB)"
             # Must match line that STARTS with RX: (after whitespace), not "Average bandwidth RX:"
             for line in stdout.split('\n'):
                 line = line.strip()
-                
+
                 # Match line that starts with "RX:" (the main traffic line)
                 # This line has format: "RX: 12345 (12.3 KB)   TX: 67890 (67.8 KB)"
                 if line.startswith('RX:'):
@@ -232,68 +248,51 @@ class OCServService:
                     rx_match = re.search(r'^RX:\s*(\d+)', line)
                     if rx_match:
                         rx = int(rx_match.group(1))
-                    
+
                     # Extract TX value from same line
                     tx_match = re.search(r'TX:\s*(\d+)', line)
                     if tx_match:
                         tx = int(tx_match.group(1))
-                    
+
                     # Found the line, no need to continue
                     break
-            
+
             logger.debug(f"Traffic for {username}: RX={rx}, TX={tx}")
             return {"rx": rx, "tx": tx}
         except Exception as e:
             logger.error(f"Error getting traffic for {username}: {e}")
             return {"rx": 0, "tx": 0}
-    
+
     # ========== مدیریت سرور ==========
-    
+
     async def reload_config(self) -> bool:
         """بارگذاری مجدد تنظیمات"""
-        try:
-            cmd = [self.occtl, "reload"]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error reloading config: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.occtl, "reload"], "reloading config",
+        )
+
     async def restart_service(self) -> bool:
         """راه‌اندازی مجدد سرویس"""
-        try:
-            cmd = ["systemctl", "restart", "ocserv"]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error restarting service: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.systemctl, "restart", "ocserv"], "restarting service",
+        )
+
     async def stop_service(self) -> bool:
         """توقف سرویس"""
-        try:
-            cmd = ["systemctl", "stop", "ocserv"]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error stopping service: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.systemctl, "stop", "ocserv"], "stopping service",
+        )
+
     async def start_service(self) -> bool:
         """شروع سرویس"""
-        try:
-            cmd = ["systemctl", "start", "ocserv"]
-            returncode, _, _ = await self._run_command(cmd)
-            return returncode == 0
-        except Exception as e:
-            logger.error(f"Error starting service: {e}")
-            return False
-    
+        return await self._run_ok(
+            [self.systemctl, "start", "ocserv"], "starting service",
+        )
+
     # ========== تنظیمات ==========
-    
+
     async def get_config(self) -> Dict[str, str]:
         """خواندن تنظیمات OCServ - ساپورت هر دو فرمت key=value و key = value"""
-        import aiofiles
         config = {}
         try:
             async with aiofiles.open(self.config_file, 'r') as f:
@@ -313,30 +312,29 @@ class OCServService:
         except Exception as e:
             logger.error(f"Error reading config: {e}")
         return config
-    
+
     async def update_config(self, key: str, value: str) -> bool:
         """به‌روزرسانی یک تنظیم در فایل کانفیگ"""
-        import aiofiles
         try:
             async with aiofiles.open(self.config_file, 'r') as f:
                 lines = await f.readlines()
-            
+
             updated = False
             new_lines = []
-            
+
             for line in lines:
                 if line.strip().startswith(key + ' ') or line.strip().startswith(key + '='):
                     new_lines.append(f"{key} = {value}\n")
                     updated = True
                 else:
                     new_lines.append(line)
-            
+
             if not updated:
                 new_lines.append(f"{key} = {value}\n")
-            
+
             async with aiofiles.open(self.config_file, 'w') as f:
                 await f.writelines(new_lines)
-            
+
             return True
         except Exception as e:
             logger.error(f"Error updating config: {e}")

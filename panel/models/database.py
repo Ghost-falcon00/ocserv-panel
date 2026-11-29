@@ -3,11 +3,12 @@ Database Configuration
 تنظیمات دیتابیس - SQLite با async support
 """
 
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-from sqlalchemy.orm import DeclarativeBase
-from config import settings
 from pathlib import Path
-import os
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
+
+from config import settings
 
 
 class Base(DeclarativeBase):
@@ -15,9 +16,9 @@ class Base(DeclarativeBase):
     pass
 
 
-# Ensure data directory exists
-db_path = Path(settings.DATABASE_PATH)
-os.makedirs(db_path.parent, exist_ok=True)
+# Ensure data directory exists (path comes from settings, not a literal).
+db_path: Path = settings.database_path
+db_path.parent.mkdir(parents=True, exist_ok=True)
 
 # Create async engine
 engine = create_async_engine(
@@ -84,4 +85,3 @@ async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await migrate_vless_columns(conn)
-
