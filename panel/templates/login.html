@@ -88,28 +88,21 @@
                 </button>
             </form>
 
-            <div class="login-footer">
-                <p>رمز پیش‌فرض: <code>admin / admin</code></p>
-            </div>
         </div>
     </div>
 
     <script>
-        // Check if already logged in and token is valid
-        const token = localStorage.getItem('token');
-        if (token) {
-            fetch('/api/auth/me', {
-                headers: { 'Authorization': `Bearer ${token}` }
-            }).then(response => {
+        // Check if already logged in (valid HttpOnly cookie) and redirect.
+        // Auth is carried by the cookie only; nothing is stored in localStorage.
+        fetch('/api/auth/me', { credentials: 'include' })
+            .then(response => {
                 if (response.ok) {
                     window.location.href = '/dashboard';
-                } else {
-                    localStorage.removeItem('token');
                 }
-            }).catch(() => {
-                localStorage.removeItem('token');
+            })
+            .catch(() => {
+                // Not logged in (or server unreachable); stay on login page.
             });
-        }
 
         // Toggle password visibility
         function togglePasswordVisibility() {
@@ -142,13 +135,15 @@
 
                 const response = await fetch('/api/auth/login', {
                     method: 'POST',
+                    credentials: 'include',
                     body: formData
                 });
 
                 const data = await response.json();
 
                 if (response.ok) {
-                    localStorage.setItem('token', data.access_token);
+                    // The server sets an HttpOnly cookie; no token is
+                    // stored in localStorage.
                     window.location.href = '/dashboard';
                 } else {
                     alert(data.detail || 'خطا در ورود');
