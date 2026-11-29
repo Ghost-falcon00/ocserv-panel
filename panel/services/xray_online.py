@@ -29,7 +29,8 @@ async def get_xray_online() -> dict:
     """
     وضعیت آنلاین کاربران VLESS از access log خروی.
 
-    خروجی: {"<username>": {"connections": int, "ips": [...], "last_seen": str}}
+    خروجی: {"<username>": {"connections": int, "ips": [...], "last_seen": str,
+             "first_seen": {"<ip>": "<ISO>"}}}
     در هر خطایی {} برمی‌گردد.
     """
     if not os.path.exists(XRAY_ONLINE_SHIM):
@@ -69,10 +70,18 @@ async def get_xray_online() -> dict:
             ips = info.get("ips") or []
             if not isinstance(conns, int) or conns <= 0:
                 continue
+            first_seen = info.get("first_seen") or {}
+            if not isinstance(first_seen, dict):
+                first_seen = {}
             cleaned[username] = {
                 "connections": conns,
                 "ips": [str(ip) for ip in ips if ip],
                 "last_seen": str(info.get("last_seen") or ""),
+                # اولین دیده‌شدن هر IP — برای مرتب‌سازی جدیدترین‌ها در
+                # اجرای محدودیت (quota)؛ فیلدهای قدیمی دست نخورده‌اند.
+                "first_seen": {
+                    str(k): str(v) for k, v in first_seen.items() if k and v
+                },
             }
         return cleaned
     except Exception as e:

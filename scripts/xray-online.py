@@ -22,9 +22,11 @@ xray-online — خواندن وضعیت آنلاین کاربران VLESS از a
 و نادیده گرفته می‌شوند.
 
 خروجی: یک آبجکت JSON روی stdout:
-    {"ghost": {"connections": 1, "ips": ["5.202.26.38"], "last_seen": "2026-11-29T16:57:43+00:00"}}
+    {"ghost": {"connections": 1, "ips": ["5.202.26.38"], "last_seen": "2026-11-29T16:57:43+00:00", "first_seen": {"5.202.26.38": "2026-11-29T16:57:40+00:00"}}}
 کاربر آنلاین است اگر حداقل یک خط در ۹۰ ثانیه اخیر داشته باشد؛ تعداد
 اتصال = تعداد IP مبدأ یکتا در همان پنجره. ساعت لاگ محلی سرور است (UTC).
+`first_seen` اولین خط هر IP در پنجره است تا اجرای محدودیت (quota)
+بتواند جدیدترین IP را تشخیص دهد و بلاک کند.
 
 بدون آرگومان، بدون نوشتن، بدون دسترسی به دیتابیس. اگر لاگ نباشد یا
 خالی باشد یا هر خطایی رخ دهد، `{}` چاپ می‌شود و خروج ۰ است (پنل در
@@ -82,8 +84,15 @@ def collect() -> dict:
             continue
         if ts < cutoff:
             continue
-        entry = users.setdefault(username, {"ips": set(), "last_seen": ts})
-        entry["ips"].add(parse_source_ip(src_raw))
+        ip = parse_source_ip(src_raw)
+        entry = users.setdefault(
+            username, {"ips": set(), "last_seen": ts, "first_seen": {}}
+        )
+        entry["ips"].add(ip)
+        # اولین خط هر IP در پنجره = قدیمی‌ترین دیده‌شدنش؛ اجرای محدودیت
+        # جدیدترین IP را از همین نقشه پیدا می‌کند.
+        if ip not in entry["first_seen"] or ts < entry["first_seen"][ip]:
+            entry["first_seen"][ip] = ts
         if ts > entry["last_seen"]:
             entry["last_seen"] = ts
 
@@ -92,6 +101,10 @@ def collect() -> dict:
             "connections": len(info["ips"]),
             "ips": sorted(info["ips"]),
             "last_seen": info["last_seen"].isoformat(),
+            "first_seen": {
+                ip: ts.isoformat()
+                for ip, ts in sorted(info["first_seen"].items())
+            },
         }
         for username, info in sorted(users.items())
     }
