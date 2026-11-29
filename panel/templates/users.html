@@ -51,12 +51,13 @@
                         <th>ترافیک</th>
                         <th>انقضا</th>
                         <th>اتصال</th>
+                        <th>VLESS</th>
                         <th>عملیات</th>
                     </tr>
                 </thead>
                 <tbody id="users-table-body">
                     <tr>
-                        <td colspan="7" class="loading-cell">
+                        <td colspan="8" class="loading-cell">
                             <div class="loading-spinner"></div>
                         </td>
                     </tr>
@@ -146,6 +147,41 @@
                         <span class="toggle-slider"></span>
                         <span class="toggle-text">فعال</span>
                     </label>
+                </div>
+            </div>
+
+            <!-- VLESS Section -->
+            <hr class="section-divider">
+            <h4 class="section-title">VLESS (Xray)</h4>
+            <div class="form-group">
+                <label>وضعیت VLESS</label>
+                <label class="toggle-wrapper modal-toggle">
+                    <input type="checkbox" id="vless-enabled" onchange="onVlessToggle()">
+                    <span class="toggle-slider"></span>
+                    <span class="toggle-text">فعال</span>
+                </label>
+            </div>
+            <div id="vless-details" style="display: none;">
+                <div id="vless-not-configured" class="vless-notice" style="display: none;">
+                    VLESS هنوز روی سرور پیکربندی نشده است. لینک‌ها بعد از پیکربندی نمایش داده می‌شوند.
+                </div>
+                <div id="vless-body" style="display: none;">
+                    <div class="form-group">
+                        <label for="vless-uuid">UUID</label>
+                        <div class="input-with-unit">
+                            <input type="text" id="vless-uuid" readonly dir="ltr">
+                            <button type="button" class="btn btn-secondary" onclick="regenerateVlessUuid()" title="ساخت UUID تازه">↻</button>
+                        </div>
+                    </div>
+                    <div id="vless-links"></div>
+                    <div class="form-group">
+                        <label for="vless-portal">لینک عمومی پورتال</label>
+                        <div class="input-with-unit">
+                            <input type="text" id="vless-portal" readonly dir="ltr">
+                            <button type="button" class="btn btn-secondary" onclick="copyVlessPortal()">کپی</button>
+                        </div>
+                        <small class="form-hint">با این لینک، کاربر بدون ورود به پنل کانفیگش را می‌گیرد</small>
+                    </div>
                 </div>
             </div>
 
@@ -247,7 +283,7 @@
         const tbody = document.getElementById('users-table-body');
 
         if (users.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">کاربری یافت نشد</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">کاربری یافت نشد</td></tr>';
             return;
         }
 
@@ -297,6 +333,11 @@
             </td>
             <td>
                 <span class="connection-count">${user.current_connections} / ${user.max_connections}</span>
+            </td>
+            <td>
+                ${user.vless_enabled ?
+                    '<span class="status-badge vless">VLESS</span>' :
+                    '<span class="text-muted" style="font-size:0.8rem;">—</span>'}
             </td>
             <td>
                 <div class="action-buttons">
@@ -386,6 +427,8 @@
         document.getElementById('user-active').checked = true;
         document.getElementById('user-days').value = 30;
         document.getElementById('btn-reset-traffic').style.display = 'none';
+        document.getElementById('vless-enabled').checked = false;
+        document.getElementById('vless-details').style.display = 'none';
         document.getElementById('user-modal').classList.add('active');
     }
 
@@ -414,6 +457,7 @@
 
             document.getElementById('btn-reset-traffic').style.display = 'block';
             document.getElementById('user-modal').classList.add('active');
+            loadVlessSection(id);
         } catch (error) {
             showToast('خطا در دریافت اطلاعات کاربر', 'error');
         }
@@ -444,6 +488,12 @@
         data.group_id = groupId ? parseInt(groupId) : 0;
 
         data.reset_period_type = document.getElementById('user-reset-type').value;
+
+        // در حالت ایجاد، وضعیت VLESS با همان درخواست فرستاده می‌شود؛
+        // در حالت ویرایش، تاگل VLESS همان لحظه از API مخصوص اعمال می‌شود.
+        if (!id) {
+            data.vless_enabled = document.getElementById('vless-enabled').checked;
+        }
 
         try {
             if (id) {
@@ -500,6 +550,129 @@
         } catch (error) {
             showToast('خطا در ریست ترافیک', 'error');
         }
+    }
+
+    // ========== VLESS ==========
+    const VLESS_EGRESS_LABELS = { direct: 'مستقیم', warp: 'وارپ', proton: 'پروتون' };
+    const VLESS_EGRESS_ORDER = ['direct', 'warp', 'proton'];
+
+    function copyTextToClipboard(text, message) {
+        const done = () => showToast(message || 'کپی شد', 'success');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, () => {
+                showToast('کپی نشد', 'error');
+            });
+        } else {
+            showToast('کپی در این مرورگر پشتیبانی نمی‌شود', 'error');
+        }
+    }
+
+    async function loadVlessSection(id) {
+        const details = document.getElementById('vless-details');
+        const notConfigured = document.getElementById('vless-not-configured');
+        const body = document.getElementById('vless-body');
+        details.style.display = 'block';
+        notConfigured.style.display = 'none';
+        body.style.display = 'none';
+        try {
+            const data = await apiGet(`/api/users/${id}/vless`);
+            renderVlessSection(data);
+        } catch (error) {
+            details.style.display = 'none';
+            showToast('خطا در دریافت اطلاعات VLESS', 'error');
+        }
+    }
+
+    function renderVlessSection(data) {
+        document.getElementById('vless-enabled').checked = !!data.vless_enabled;
+        const notConfigured = document.getElementById('vless-not-configured');
+        const body = document.getElementById('vless-body');
+        const linksBox = document.getElementById('vless-links');
+
+        if (!data.configured) {
+            notConfigured.style.display = 'block';
+            body.style.display = 'none';
+            return;
+        }
+        notConfigured.style.display = 'none';
+
+        if (!data.vless_enabled) {
+            body.style.display = 'none';
+            return;
+        }
+        body.style.display = 'block';
+
+        document.getElementById('vless-uuid').value = data.vless_uuid || '';
+        document.getElementById('vless-portal').value = data.portal_url || '';
+
+        const links = data.links || {};
+        const qr = data.qr || {};
+        if (Object.keys(links).length === 0) {
+            linksBox.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">لینکی ساخته نشد.</p>';
+            return;
+        }
+        linksBox.innerHTML = VLESS_EGRESS_ORDER
+            .filter(e => links[e])
+            .map(e => `
+            <div class="vless-link-row">
+                <div class="vless-link-head">
+                    <span class="vless-egress">VLESS — ${escapeHtml(VLESS_EGRESS_LABELS[e] || e)}</span>
+                    ${qr[e] ? `<img class="vless-qr" src="${escapeHtml(qr[e])}" alt="QR ${escapeHtml(VLESS_EGRESS_LABELS[e] || e)}">` : ''}
+                </div>
+                <div class="input-with-unit">
+                    <input type="text" readonly dir="ltr" value="${escapeHtml(links[e])}">
+                    <button type="button" class="btn btn-secondary vless-copy-btn">کپی</button>
+                </div>
+            </div>`).join('');
+
+        // Bind copy buttons to their sibling input (no link in the DOM attributes).
+        linksBox.querySelectorAll('.vless-copy-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const input = btn.closest('.input-with-unit').querySelector('input');
+                if (input) copyTextToClipboard(input.value);
+            });
+        });
+    }
+
+    async function onVlessToggle() {
+        const id = document.getElementById('user-id').value;
+        // Create mode: the flag is sent with the create request (see saveUser).
+        if (!id) return;
+        const enabled = document.getElementById('vless-enabled').checked;
+        try {
+            const data = await apiPost(`/api/users/${id}/vless`, { enabled });
+            renderVlessSection(data);
+            if (data.vless_sync && !data.vless_sync.ok) {
+                showToast('در دیتابیس ذخیره شد ولی Xray همگام نشد: ' + (data.vless_sync.message || ''), 'error');
+            } else {
+                showToast(enabled ? 'VLESS فعال شد' : 'VLESS غیرفعال شد', 'success');
+            }
+        } catch (error) {
+            showToast('خطا در تغییر وضعیت VLESS', 'error');
+            loadVlessSection(id);
+        }
+    }
+
+    async function regenerateVlessUuid() {
+        const id = document.getElementById('user-id').value;
+        if (!id) return;
+        if (!confirm('UUID تازه ساخته شود؟ لینک‌های قبلی کاربر باطل می‌شوند.')) return;
+        try {
+            const data = await apiPost(`/api/users/${id}/vless/regenerate`);
+            renderVlessSection(data);
+            if (data.vless_sync && !data.vless_sync.ok) {
+                showToast('UUID عوض شد ولی Xray همگام نشد: ' + (data.vless_sync.message || ''), 'error');
+            } else {
+                showToast('UUID تازه ساخته شد', 'success');
+            }
+        } catch (error) {
+            showToast('خطا در ساخت UUID تازه', 'error');
+        }
+    }
+
+    function copyVlessPortal() {
+        const input = document.getElementById('vless-portal');
+        if (input && input.value) copyTextToClipboard(input.value, 'لینک پورتال کپی شد');
     }
 
     function closeModal() {

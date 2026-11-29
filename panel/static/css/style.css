@@ -2550,3 +2550,72 @@ textarea:focus {
     font-size: 1.2rem;
     color: var(--text-primary);
 }
+
+/* ========== VLESS ========== */
+.status-badge.vless {
+    background: rgba(0, 229, 160, 0.15);
+    color: var(--accent-primary);
+    border: 1px solid var(--accent-primary);
+}
+
+.section-divider {
+    border: none;
+    border-top: 1px solid var(--border-color);
+    margin: 18px 0 14px;
+}
+
+.section-title {
+    font-size: 1rem;
+    color: var(--text-primary);
+    margin-bottom: 12px;
+}
+
+.vless-notice {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    line-height: 1.9;
+}
+
+.vless-link-row {
+    margin-bottom: 14px;
+    min-width: 0;
+}
+
+.vless-link-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    min-width: 0;
+}
+
+.vless-egress {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+}
+
+.vless-qr {
+    width: 64px;
+    height: 64px;
+    background: #fff;
+    padding: 4px;
+    border-radius: 6px;
+    flex-shrink: 0;
+}
+
+.vless-link-row input {
+    font-size: 0.72rem;
+}
+
+@media (max-width: 480px) {
+    .vless-qr {
+        width: 56px;
+        height: 56px;
+    }
+}
