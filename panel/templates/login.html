@@ -1,3 +1,4 @@
+{% import "_asset_version.html" as assets %}
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 
@@ -5,7 +6,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ورود | GHOST PANEL</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4">
+    <link rel="stylesheet" href="/static/css/style.css?v={{ assets.version() }}">
 </head>
 
 <body class="login-page">

@@ -95,20 +95,6 @@
 
 {% block scripts %}
 <script>
-    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
-    if (typeof escapeHtml !== 'function') {
-        var escapeHtml = function (value) {
-            return String(value == null ? '' : value)
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        };
-    }
-
-    // Allow only a hex color (e.g. #6366f1) in a style attribute; anything else falls back.
-    function safeHexColor(color) {
-        return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
-    }
-
     let allDomains = [];
 
     document.addEventListener('DOMContentLoaded', () => {

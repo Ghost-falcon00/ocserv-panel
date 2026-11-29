@@ -188,15 +188,6 @@
 {% block scripts %}
 <script src="/static/js/chart.umd.min.js"></script>
 <script>
-    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
-    if (typeof escapeHtml !== 'function') {
-        var escapeHtml = function (value) {
-            return String(value == null ? '' : value)
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        };
-    }
-
     // Alert severity is interpolated into a class attribute: allow only known values.
     function safeSeverity(severity) {
         return ['info', 'warning', 'error', 'success'].includes(severity) ? severity : 'info';

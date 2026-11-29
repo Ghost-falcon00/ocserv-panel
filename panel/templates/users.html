@@ -206,20 +206,6 @@
 
 {% block scripts %}
 <script>
-    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
-    if (typeof escapeHtml !== 'function') {
-        var escapeHtml = function (value) {
-            return String(value == null ? '' : value)
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        };
-    }
-
-    // Allow only a hex color (e.g. #6366f1) in a style attribute; anything else falls back.
-    function safeHexColor(color) {
-        return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
-    }
-
     let currentPage = 1;
     let searchTimeout = null;
 
@@ -272,7 +258,7 @@
         try {
             const data = await apiGet(`/api/users?${params}`);
             renderUsersTable(data.users);
-            renderPagination(data);
+            renderPagination('pagination', data, currentPage, goToPage);
         } catch (error) {
             console.error('Error loading users:', error);
             showToast('خطا در دریافت لیست کاربران', 'error');
@@ -365,34 +351,6 @@
             </td>
         </tr>
     `).join('');
-    }
-
-    function renderPagination(data) {
-        const container = document.getElementById('pagination');
-        if (data.pages <= 1) {
-            container.innerHTML = '';
-            return;
-        }
-
-        let html = '';
-
-        if (currentPage > 1) {
-            html += `<button class="page-btn" onclick="goToPage(${currentPage - 1})">قبلی</button>`;
-        }
-
-        for (let i = 1; i <= data.pages; i++) {
-            if (i === 1 || i === data.pages || (i >= currentPage - 2 && i <= currentPage + 2)) {
-                html += `<button class="page-btn ${i === currentPage ? 'active' : ''}" onclick="goToPage(${i})">${i}</button>`;
-            } else if (i === currentPage - 3 || i === currentPage + 3) {
-                html += '<span class="page-ellipsis">...</span>';
-            }
-        }
-
-        if (currentPage < data.pages) {
-            html += `<button class="page-btn" onclick="goToPage(${currentPage + 1})">بعدی</button>`;
-        }
-
-        container.innerHTML = html;
     }
 
     function goToPage(page) {

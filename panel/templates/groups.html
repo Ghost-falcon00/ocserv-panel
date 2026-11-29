@@ -61,16 +61,16 @@
             <div class="form-group" style="margin-top:20px;">
                 <label style="margin-bottom:8px;font-weight:600;">دسته‌بندی‌های مسدود (Micro-DNS)</label>
                 <div style="display:flex;gap:12px;flex-wrap:wrap;">
-                    <label class="user-check-item" style="padding:6px 12px;display:flex;align-items:center;gap:6px;border-radius:4px;cursor:pointer;border:1px solid var(--border-color);">
+                    <label class="user-check-item check-chip">
                         <input type="checkbox" name="blocked-categories" value="porn"> 🔞 پورنوگرافی
                     </label>
-                    <label class="user-check-item" style="padding:6px 12px;display:flex;align-items:center;gap:6px;border-radius:4px;cursor:pointer;border:1px solid var(--border-color);">
+                    <label class="user-check-item check-chip">
                         <input type="checkbox" name="blocked-categories" value="ads"> 🚫 تبلیغات
                     </label>
-                    <label class="user-check-item" style="padding:6px 12px;display:flex;align-items:center;gap:6px;border-radius:4px;cursor:pointer;border:1px solid var(--border-color);">
+                    <label class="user-check-item check-chip">
                         <input type="checkbox" name="blocked-categories" value="gambling"> 🎲 قمار
                     </label>
-                    <label class="user-check-item" style="padding:6px 12px;display:flex;align-items:center;gap:6px;border-radius:4px;cursor:pointer;border:1px solid var(--border-color);">
+                    <label class="user-check-item check-chip">
                         <input type="checkbox" name="blocked-categories" value="fakenews"> 🛡 مخرب/اخبار جعلی
                     </label>
                 </div>
@@ -143,20 +143,6 @@
 
 {% block scripts %}
 <script>
-    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
-    if (typeof escapeHtml !== 'function') {
-        var escapeHtml = function (value) {
-            return String(value == null ? '' : value)
-                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        };
-    }
-
-    // Allow only a hex color (e.g. #6366f1) in a style attribute; anything else falls back.
-    function safeHexColor(color) {
-        return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
-    }
-
     let currentGroupId = null;
     let allUsers = [];
 
@@ -239,14 +225,14 @@
                 </div>
 
                 <!-- Stats Row -->
-                <div style="display:flex;gap:24px;padding:16px 0;border-top:1px solid var(--border-color);margin-top:12px;">
-                    <div style="text-align:center;flex:1;">
-                        <div style="font-size:1.5rem;font-weight:700;color:var(--text-primary);">${group.user_count}</div>
-                        <div style="font-size:0.75rem;color:var(--text-muted);">کاربر</div>
+                <div class="group-card-stats">
+                    <div class="group-stat">
+                        <div class="group-stat-value">${group.user_count}</div>
+                        <div class="group-stat-label">کاربر</div>
                     </div>
-                    <div style="text-align:center;flex:1;">
-                        <div style="font-size:1.5rem;font-weight:700;color:var(--danger);">${group.blocked_domains_count}</div>
-                        <div style="font-size:0.75rem;color:var(--text-muted);">دامنه بلاک</div>
+                    <div class="group-stat">
+                        <div class="group-stat-value danger">${group.blocked_domains_count}</div>
+                        <div class="group-stat-label">دامنه بلاک</div>
                     </div>
                 </div>
 

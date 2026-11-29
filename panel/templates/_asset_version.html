@@ -1,0 +1,6 @@
+{# Single source of truth for static-asset cache-busting (?v=).
+   Bump the version when style.css or app.js changes. base.html and
+   login.html both render {{ assets.version() }}, so the URLs always stay
+   in sync (login.html used to hardcode ?v=4 while everything else used
+   ?v=5, so the login page kept serving a stale cached stylesheet). #}
+{% macro version() %}5{% endmacro %}

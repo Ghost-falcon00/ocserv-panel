@@ -1,3 +1,4 @@
+{% import "_asset_version.html" as assets %}
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 
@@ -5,8 +6,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}OCServ Panel{% endblock %}</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=5">
-    {% block head %}{% endblock %}
+    <link rel="stylesheet" href="/static/css/style.css?v={{ assets.version() }}">
 </head>
 
 <body>
@@ -149,10 +149,7 @@
     <!-- Toast Container -->
     <div id="toast-container"></div>
 
-    <!-- Modal Container -->
-    <div id="modal-container"></div>
-
-    <script src="/static/js/app.js?v=5"></script>
+    <script src="/static/js/app.js?v={{ assets.version() }}"></script>
     {% block scripts %}{% endblock %}
 </body>
 

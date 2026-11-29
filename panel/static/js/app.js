@@ -95,6 +95,53 @@ function escapeHtml(value) {
 }
 window.escapeHtml = escapeHtml;
 
+// Allow only a hex color (e.g. #6366f1) in a style attribute; anything else
+// falls back. Shared by users.html, groups.html and rules.html, which used
+// to carry identical copies of this function.
+function safeHexColor(color) {
+    return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
+}
+
+// Pagination shared by users.html and logs.html, which used to carry
+// identical copies. Renders the same buttons as before (prev/next, window
+// of +/-2 pages around the current page, ellipsis); page buttons carry a
+// data-page attribute and clicks are delegated to `onPage` instead of an
+// inline onclick="goToPage(N)" handler.
+function renderPagination(containerId, data, currentPage, onPage) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    if (data.pages <= 1) {
+        container.innerHTML = '';
+        container.onclick = null;
+        return;
+    }
+
+    let html = '';
+
+    if (currentPage > 1) {
+        html += `<button class="page-btn" data-page="${currentPage - 1}">قبلی</button>`;
+    }
+
+    for (let i = 1; i <= data.pages; i++) {
+        if (i === 1 || i === data.pages || (i >= currentPage - 2 && i <= currentPage + 2)) {
+            html += `<button class="page-btn ${i === currentPage ? 'active' : ''}" data-page="${i}">${i}</button>`;
+        } else if (i === currentPage - 3 || i === currentPage + 3) {
+            html += '<span class="page-ellipsis">...</span>';
+        }
+    }
+
+    if (currentPage < data.pages) {
+        html += `<button class="page-btn" data-page="${currentPage + 1}">بعدی</button>`;
+    }
+
+    container.innerHTML = html;
+    container.onclick = (event) => {
+        const btn = event.target.closest('[data-page]');
+        if (!btn) return;
+        onPage(Number(btn.dataset.page));
+    };
+}
+
 // Toast notifications
 function showToast(message, type = 'info') {
     const container = document.getElementById('toast-container');
