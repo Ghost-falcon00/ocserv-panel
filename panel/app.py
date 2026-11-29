@@ -65,21 +65,43 @@ async def system_monitor_task():
     async with async_session() as session:
         await monitor_service.collect_metrics(session)
 
-async def create_default_admin():
-    """Create default admin if not exists"""
+async def check_admin_setup():
+    """Warn about a missing admin or a still-active legacy default password.
+
+    The panel never creates an admin account on its own: if no admin
+    exists, an admin must be created through install.sh (the official
+    setup path). Generating a random password and printing it into a
+    persistent log would risk leaking it, and a well-known default
+    password must never be created or logged.
+
+    If an account named "admin" still uses the legacy default password,
+    a clear warning is logged (the password itself is never logged).
+    The check uses verify_password() against the stored hash, never a
+    plaintext comparison.
+    """
     async with async_session() as session:
         from sqlalchemy import select
         result = await session.execute(select(Admin).limit(1))
         existing = result.scalar()
         if not existing:
-            admin = Admin(
-                username="admin",
-                password_hash=Admin.hash_password("admin"),
-                is_superadmin=True
+            logger.warning(
+                "No admin account exists. Create an admin via install.sh "
+                "before using the panel."
             )
-            session.add(admin)
-            await session.commit()
-            logger.info("Default admin created: admin/admin")
+            return
+
+        result = await session.execute(
+            select(Admin).where(Admin.username == "admin")
+        )
+        admin_user = result.scalar_one_or_none()
+        # Legacy default password: check-only value, used solely to detect
+        # installs that never rotated it. Never logged, never used to
+        # create an account.
+        if admin_user is not None and admin_user.verify_password("admin"):
+            logger.warning(
+                "SECURITY WARNING: the 'admin' account is still using the "
+                "legacy default password. Change it immediately."
+            )
 
 
 @asynccontextmanager
@@ -87,17 +109,17 @@ async def lifespan(app: FastAPI):
     """Application lifespan events"""
     # Startup
     logger.info("Starting OCServ Panel...")
-    
+
     # Initialize database
     await init_db()
     logger.info("Database initialized")
-    
-    # Create default admin
-    await create_default_admin()
-    
+
+    # Check admin setup (warn only, never auto-create an admin)
+    await check_admin_setup()
+
     # Start Dynamic IP Domain Scanner
     scanner_task = asyncio.create_task(DomainScanner.start_background_loop())
-    
+
     # Start scheduler
     scheduler.add_job(
         traffic_update_task,
@@ -125,9 +147,9 @@ async def lifespan(app: FastAPI):
     )
     scheduler.start()
     logger.info("Scheduler started")
-    
+
     yield
-    
+
     # Shutdown
     scanner_task.cancel()
     scheduler.shutdown()
@@ -175,7 +197,6 @@ app.include_router(system_router)
 
 
 # ========== Server-side Auth Helper ==========
-
 def _verify_token_from_cookie(request: Request) -> bool:
     """بررسی توکن JWT از کوکی یا هدر Authorization"""
     token = request.cookies.get("access_token")
