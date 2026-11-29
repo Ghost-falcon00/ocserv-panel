@@ -7,6 +7,7 @@ import os
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -21,6 +22,8 @@ from models.admin import Admin
 from services.traffic import traffic_service
 from services.quota import quota_service
 from services.system_monitor import monitor_service
+from services.ocserv import ocserv_service
+from services.xray_online import get_xray_online
 from services.domain_scanner import DomainScanner
 from api import (
     auth_router,
@@ -59,6 +62,52 @@ async def quota_check_task():
 async def connection_limit_task():
     """Task to check per-user connection limits"""
     await quota_service.check_connection_limits()
+
+
+async def vless_online_task():
+    """
+    به‌روزرسانی وضعیت آنلاین کاربران VLESS از access log خروی.
+
+    وضعیت ocserv را خراب نمی‌کند: برای کاربری که همزمان از هر دو راه
+    وصل است، current_connections = نشست‌های ocserv + اتصالات VLESS.
+    کاربرانی که vless_enabled ندارند دست نمی‌خورند؛ کاربری که فقط از
+    VLESS وصل است هم first_connection و expire_date اش مثل ocserv
+    محاسبه می‌شود تا انقضای مبتنی بر اولین اتصال برای او هم کار کند.
+    """
+    try:
+        online = await get_xray_online()
+
+        ocserv_users = await ocserv_service.get_online_users()
+        ocserv_counts = {}
+        for conn in ocserv_users:
+            username = conn.get("username")
+            if username:
+                ocserv_counts[username] = ocserv_counts.get(username, 0) + 1
+
+        async with async_session() as session:
+            from sqlalchemy import select
+            from models.user import User
+
+            result = await session.execute(
+                select(User).where(User.vless_enabled == True)
+            )
+            users = result.scalars().all()
+            now = datetime.utcnow()
+            for user in users:
+                v = online.get(user.username)
+                vless_n = v.get("connections", 0) if v else 0
+                total = ocserv_counts.get(user.username, 0) + vless_n
+                user.current_connections = total
+                user.is_online = total > 0
+                if v:
+                    user.last_connection = now
+                    if not user.first_connection:
+                        user.first_connection = now
+                        if user.expire_days and user.expire_days > 0:
+                            user.expire_date = now + timedelta(days=user.expire_days)
+            await session.commit()
+    except Exception as e:
+        logger.error(f"Error updating VLESS online status: {e}")
 
 
 async def system_monitor_task():
@@ -139,6 +188,12 @@ async def lifespan(app: FastAPI):
         'interval',
         seconds=30,  # Check every 30 seconds
         id='connection_limit'
+    )
+    scheduler.add_job(
+        vless_online_task,
+        'interval',
+        seconds=30,  # VLESS online status from the Xray access log
+        id='vless_online'
     )
     scheduler.add_job(
         system_monitor_task,

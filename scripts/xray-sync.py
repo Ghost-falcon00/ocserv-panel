@@ -7,13 +7,17 @@ xray-sync — همگام‌سازی کاربران VLESS پنل با Xray (اج�
     sudo /home/botdev/ocserv-panel/bin/xray-sync
 
 کار اسکریپت:
-  1. خواندن کاربران دارای vless_enabled=1 و vless_uuid از SQLite پنل
-     (فقط خواندنی، با retry برای قفل دیتابیس).
+  1. خواندن (username, vless_uuid) کاربران دارای vless_enabled=1
+     از SQLite پنل (فقط خواندنی، با retry برای قفل دیتابیس).
   2. بارگذاری /usr/local/etc/xray/config.json و جایگزینی لیست clients
      هر سه inbound با VLESS (بر اساس tag) با همان کاربران.
   3. نوشتن کانفیگ جدید در فایل موقت، تست با `xray -test`، و فقط بعد
      از تست موفق: بکاپ کانفیگ قبلی (نگه‌داشتن ۳ نسخه آخر) + جایگزینی
      اتمیک (tmp + rename) + `systemctl restart xray`.
+
+فیلد email هر client نام کاربر است؛ Xray همان را در access log
+می‌نویسد و پنل از روی آن وضعیت آنلاین VLESS را می‌خواند
+(scripts/xray-online.py) — پس در هر sync باید حفظ شود.
 
 در هر خطا، با پیام واضح و کد خروج غیرصفر خارج می‌شود و کانفیگ خراب
 هرگز جای کانفیگ سالم را نمی‌گیرد. هیچ کلید خصوصی یا رمزی اینجا نیست.
@@ -57,7 +61,7 @@ def panel_db_path() -> Path:
 
 
 def load_vless_users(db_path: Path) -> list:
-    """خواندن UUID کاربران VLESS فعال از دیتابیس پنل (فقط خواندنی)."""
+    """خواندن (username, vless_uuid) کاربران VLESS فعال از دیتابیس پنل (فقط خواندنی)."""
     if not db_path.exists():
         raise FileNotFoundError(f"panel database not found: {db_path}")
     last_err = None
@@ -66,7 +70,7 @@ def load_vless_users(db_path: Path) -> list:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
             try:
                 rows = conn.execute(
-                    "SELECT vless_uuid FROM users "
+                    "SELECT username, vless_uuid FROM users "
                     "WHERE vless_enabled = 1 AND vless_uuid IS NOT NULL"
                 ).fetchall()
             finally:
@@ -78,12 +82,14 @@ def load_vless_users(db_path: Path) -> list:
     else:
         raise RuntimeError(f"could not read panel DB after retries: {last_err}")
 
-    uuids = []
-    for (value,) in rows:
+    users = []
+    seen_uuids = set()
+    for username, value in rows:
         value = (value or "").strip()
-        if UUID_RE.match(value) and value not in uuids:
-            uuids.append(value)
-    return sorted(uuids)
+        if UUID_RE.match(value) and value not in seen_uuids:
+            seen_uuids.add(value)
+            users.append(((username or "").strip(), value))
+    return sorted(users, key=lambda item: item[1])
 
 
 def prune_backups(config_dir: Path) -> None:
@@ -106,7 +112,7 @@ def run(cmd: list, what: str) -> str:
 
 def main() -> int:
     try:
-        uuids = load_vless_users(panel_db_path())
+        users = load_vless_users(panel_db_path())
     except Exception as e:
         print(f"xray-sync: ERROR: {e}", file=sys.stderr)
         return 1
@@ -131,11 +137,14 @@ def main() -> int:
         tag = inbound.get("tag")
         if tag in VLESS_INBOUND_TAGS:
             settings = inbound.setdefault("settings", {})
-            # شکل هر client دقیقاً همان چیزی است که inbound ها دارند:
-            # {"id": uuid, "flow": "xtls-rprx-vision"} — بقیه فیلدهای
-            # inbound (realitySettings و ...) دست نخورده می‌مانند.
+            # شکل هر client دقیقاً همان چیزی است که inbound ها دارند،
+            # به‌علاوه email (نام کاربر): Xray آن را در access log
+            # می‌نویسد و پنل از روی آن وضعیت آنلاین VLESS را می‌خواند.
+            # بقیه فیلدهای inbound (realitySettings و ...) دست نخورده
+            # می‌مانند.
             settings["clients"] = [
-                {"id": u, "flow": "xtls-rprx-vision"} for u in uuids
+                {"id": u, "flow": "xtls-rprx-vision", "email": name}
+                for name, u in users
             ]
             found.append(tag)
 
@@ -184,7 +193,7 @@ def main() -> int:
         return 1
 
     print(
-        f"xray-sync: OK — {len(uuids)} VLESS user(s) synced to "
+        f"xray-sync: OK — {len(users)} VLESS user(s) synced to "
         f"{len(found)} inbound(s), xray restarted and active"
     )
     return 0

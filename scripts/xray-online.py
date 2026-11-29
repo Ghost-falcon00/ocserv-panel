@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+xray-online — خواندن وضعیت آنلاین کاربران VLESS از access log خروی (اجرا به‌عنوان root)
+
+این اسکریپت را پنل (به‌عنوان botdev) با sudo صدا می‌زند؛ خودش روی هاست
+به‌عنوان root اجرا می‌شود:
+    sudo /home/botdev/ocserv-panel/bin/xray-online
+
+نکته استقرار: shim ‏bin/xray-online‏ و ورودی sudoers آن در ریپو نیستند؛
+موقع دیپلوی روی هاست ساخته می‌شوند (دقیقاً مثل bin/xray-sync):
+    bin/xray-online -> exec sudo /usr/bin/python3 /home/botdev/ocserv-panel/scripts/xray-online.py "$@"
+    /etc/sudoers.d/ocserv-panel: botdev ALL=(ALL) NOPASSWD: /home/botdev/ocserv-panel/bin/xray-online
+
+چرا access log؟ آمار داخلی Xray (stats API) در این نسخه کار نمی‌کند
+(inbound مخصوص API به‌جای سرویس API به outbound آزادی می‌رود)، پس
+تنها مرجع درست برای «کی آنلاین است» لاگ دسترسی است.
+
+فرمت هر خط VLESS در لاگ:
+    2026/11/29 16:57:43.197959 from 5.202.26.38:27595 accepted tcp:149.154.175.56:443 [vless-reality-warp -> warp-out] email: ghost
+بخش `email: <username>` فقط روی خط‌های VLESS می‌آید (xray-sync آن را
+در client هر کاربر می‌نویسد)؛ خط‌های بدون email ترافیک کاربر نیستند
+و نادیده گرفته می‌شوند.
+
+خروجی: یک آبجکت JSON روی stdout:
+    {"ghost": {"connections": 1, "ips": ["5.202.26.38"], "last_seen": "2026-11-29T16:57:43+00:00"}}
+کاربر آنلاین است اگر حداقل یک خط در ۹۰ ثانیه اخیر داشته باشد؛ تعداد
+اتصال = تعداد IP مبدأ یکتا در همان پنجره. ساعت لاگ محلی سرور است (UTC).
+
+بدون آرگومان، بدون نوشتن، بدون دسترسی به دیتابیس. اگر لاگ نباشد یا
+خالی باشد یا هر خطایی رخ دهد، `{}` چاپ می‌شود و خروج ۰ است (پنل در
+هر خطایی `{}` می‌فهمد و هرگز exception بالا نمی‌آید).
+"""
+
+import json
+import os
+import re
+import sys
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+ACCESS_LOG = os.environ.get(
+    "XRAY_ACCESS_LOG", "/var/log/xray/access.log"
+)
+# پنجره آنلاین بودن (ثانیه) و تعداد خط‌های انتهای لاگ که خوانده می‌شود.
+WINDOW_SECONDS = int(os.environ.get("XRAY_ONLINE_WINDOW_SECONDS", "90"))
+TAIL_LINES = int(os.environ.get("XRAY_ONLINE_TAIL_LINES", "3000"))
+
+# timestamp + مبدأ (IP:port) + email کاربر در انتهای خط.
+# مبدأ IPv6 به‌صورت [ip]:port می‌آید؛ براکت‌ها موقع استخراج حذف می‌شوند.
+LINE_RE = re.compile(
+    r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)?\s+from\s+(\S+)\s+accepted\b.*\bemail:\s*(\S+)\s*$"
+)
+
+
+def parse_source_ip(raw: str) -> str:
+    """جدا کردن IP از «IP:port» (برای IPv6 براکت‌دار هم کار می‌کند)."""
+    return raw.rsplit(":", 1)[0].strip("[]")
+
+
+def collect() -> dict:
+    """خواندن انتهای لاگ و ساخت نقشه وضعیت آنلاین کاربران VLESS."""
+    try:
+        with open(ACCESS_LOG, "r", encoding="utf-8", errors="ignore") as f:
+            lines = deque(f, TAIL_LINES)
+    except (FileNotFoundError, OSError):
+        return {}
+
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=WINDOW_SECONDS)
+
+    users = {}
+    for line in lines:
+        match = LINE_RE.match(line.rstrip("\n"))
+        if not match:
+            continue
+        ts_raw, src_raw, username = match.groups()
+        try:
+            ts = datetime.strptime(ts_raw, "%Y/%m/%d %H:%M:%S").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            continue
+        if ts < cutoff:
+            continue
+        entry = users.setdefault(username, {"ips": set(), "last_seen": ts})
+        entry["ips"].add(parse_source_ip(src_raw))
+        if ts > entry["last_seen"]:
+            entry["last_seen"] = ts
+
+    return {
+        username: {
+            "connections": len(info["ips"]),
+            "ips": sorted(info["ips"]),
+            "last_seen": info["last_seen"].isoformat(),
+        }
+        for username, info in sorted(users.items())
+    }
+
+
+def main() -> int:
+    try:
+        print(json.dumps(collect(), ensure_ascii=False))
+    except Exception:
+        # هر خطای غیرمنتظره هم `{}` می‌دهد، نه traceback و نه خروج غیرصفر.
+        print("{}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

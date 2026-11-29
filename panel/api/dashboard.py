@@ -144,15 +144,60 @@ async def get_dashboard_stats(
 
 @router.get("/online-users", response_model=List[OnlineUser])
 async def get_online_users(
-    current_admin: Admin = Depends(get_current_admin)
+    current_admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
 ):
     """
-    لیست کاربران آنلاین
-    
-    اطلاعات real-time از OCServ
+    لیست کاربران آنلاین — ocserv + VLESS.
+
+    ocserv از occtl می‌آید؛ VLESS از دیتابیس (vless_enabled و is_online)
+    که vless_online_task هر ۳۰ ثانیه از access log خروی به‌روز می‌کند
+    و IP و last_seen زنده از همان لاگ خوانده می‌شود. کاربری که از هر دو
+    راه وصل است ردیف جدا نمی‌گیرد؛ اطلاعات VLESS به ردیف ocserv او
+    اضافه می‌شود. لاگ دسترسی شمارنده بایت هر کاربر ندارد، پس rx/tx
+    برای VLESS صفر است (عدد ساخته نمی‌شود).
     """
-    users = await ocserv_service.get_online_users()
-    return users
+    from services.xray_online import get_xray_online
+
+    ocserv_list = await ocserv_service.get_online_users()
+    merged = list(ocserv_list)
+    by_username = {}
+    for entry in merged:
+        by_username.setdefault(entry.get("username"), entry)
+
+    vless_map = await get_xray_online()
+
+    result = await db.execute(
+        select(User).where(User.vless_enabled == True, User.is_online == True)
+    )
+    vless_users = result.scalars().all()
+
+    for user in vless_users:
+        info = vless_map.get(user.username) or {}
+        ips = info.get("ips") or []
+        last_seen = info.get("last_seen") or ""
+        label = "VLESS" + (f" ({', '.join(ips)})" if ips else "")
+        existing = by_username.get(user.username)
+        if existing is not None:
+            # دوگانه (ocserv + VLESS): ردیف جدا نساز؛ اطلاعات VLESS را
+            # به ردیف ocserv اضافه کن تا کاربر دوبار دیده نشود.
+            agent = existing.get("user_agent") or ""
+            existing["user_agent"] = f"{agent} + {label}" if agent else label
+            if not existing.get("client_ip") and ips:
+                existing["client_ip"] = ips[0]
+        else:
+            merged.append({
+                "id": user.id,
+                "username": user.username,
+                "vpn_ip": "-",
+                "client_ip": ips[0] if ips else "",
+                "connected_at": last_seen,
+                "user_agent": label,
+                "rx": 0,
+                "tx": 0,
+            })
+
+    return merged
 
 
 @router.get("/live-traffic")

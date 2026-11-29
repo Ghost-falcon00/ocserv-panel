@@ -13,6 +13,7 @@ from models.database import async_session
 from models.user import User
 from models.connection_log import ConnectionLog
 from services.ocserv import ocserv_service
+from services.xray_online import get_xray_online
 import logging
 from logging.handlers import RotatingFileHandler
 from config import settings
@@ -76,7 +77,11 @@ class TrafficService:
         """به‌روزرسانی ترافیک تمام کاربران آنلاین و اعمال فوری محدودیت‌ها"""
         try:
             online_users = await ocserv_service.get_online_users()
-            
+
+            # وضعیت آنلاین VLESS از access log خروی (در هر خطایی {} است
+            # و منطق ocserv دقیقاً مثل قبل کار می‌کند).
+            vless_online = await get_xray_online()
+
             # Group by username to count connections
             user_connections = {}
             for conn in online_users:
@@ -84,19 +89,25 @@ class TrafficService:
                 if username not in user_connections:
                     user_connections[username] = []
                 user_connections[username].append(conn)
-            
+
             for username, connections in user_connections.items():
                 # Get user from database
                 result = await session.execute(
                     select(User).where(User.username == username)
                 )
                 user = result.scalar_one_or_none()
-                
+
                 if not user:
                     continue
-                
-                # Update connection count
-                user.current_connections = len(connections)
+
+                # کاربر دوگانه (ocserv + VLESS): تعداد اتصال، مجموع هر دو است.
+                # بدون این جمع، این تسک (هر ۱۰ ثانیه) current_connections را
+                # فقط با نشست‌های ocserv بازنویسی می‌کرد و وضعیت VLESS
+                # را خراب می‌کرد.
+                vless_n = 0
+                if user.vless_enabled:
+                    vless_n = vless_online.get(username, {}).get("connections", 0) or 0
+                user.current_connections = len(connections) + vless_n
                 user.is_online = True
                 
                 # ═══════════════════════════════════════════════════════════
@@ -185,23 +196,21 @@ class TrafficService:
                     'tx_speed': speed_tx
                 }
             
-            # Mark offline users
+            # Mark offline users — اما کاربرانی که فقط از VLESS وصل‌اند
+            # (در لیست ocserv نیستند) آفلاین نمی‌شوند؛ وضعیتشان را
+            # vless_online_task نگه می‌دارد. بدون این استثنا، این تسک
+            # (هر ۱۰ ثانیه) کاربر VLESS را حداکثر ۱۰ ثانیه بعد از هر
+            # به‌روزرسانی vless_online_task دوباره آفلاین می‌کرد و
+            # داشبورد بین ۰ و ۱ چشمک می‌زد.
             online_usernames = [u['username'] for u in online_users]
-            if online_usernames:
-                # Only mark users offline if they're not in the current online list
-                stmt = (
-                    update(User)
-                    .where(User.is_online == True)
-                    .where(User.username.notin_(online_usernames))
-                    .values(is_online=False, current_connections=0, last_connection=datetime.utcnow())
-                )
-            else:
-                # No one is online, mark all as offline
-                stmt = (
-                    update(User)
-                    .where(User.is_online == True)
-                    .values(is_online=False, current_connections=0, last_connection=datetime.utcnow())
-                )
+            protected = set(online_usernames) | set(vless_online.keys())
+            stmt = update(User).where(User.is_online == True)
+            if protected:
+                stmt = stmt.where(User.username.notin_(list(protected)))
+            stmt = stmt.values(
+                is_online=False, current_connections=0,
+                last_connection=datetime.utcnow()
+            )
             await session.execute(stmt)
             
             # Remove offline users from tracking
