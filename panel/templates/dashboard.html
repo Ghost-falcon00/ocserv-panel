@@ -7,7 +7,7 @@
 {% block content %}
 <div class="dashboard">
     <!-- Stats Cards -->
-    <div class="stats-grid">
+    <div class="stats-grid cols-3">
         <div class="stat-card">
             <div class="stat-icon users">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -16,8 +16,9 @@
                 </svg>
             </div>
             <div class="stat-content">
-                <span class="stat-value" id="total-users">-</span>
+                <span class="stat-value" id="total-users">—</span>
                 <span class="stat-label">کل کاربران</span>
+                <span class="stat-sub" id="total-users-sub">—</span>
             </div>
         </div>
 
@@ -29,8 +30,9 @@
                 </svg>
             </div>
             <div class="stat-content">
-                <span class="stat-value" id="online-users">-</span>
+                <span class="stat-value" id="online-users">—</span>
                 <span class="stat-label">آنلاین</span>
+                <span class="stat-sub" id="online-users-sub">—</span>
             </div>
         </div>
 
@@ -41,8 +43,9 @@
                 </svg>
             </div>
             <div class="stat-content">
-                <span class="stat-value" id="today-traffic">-</span>
+                <span class="stat-value" id="today-traffic">—</span>
                 <span class="stat-label">ترافیک امروز</span>
+                <span class="stat-sub" id="today-traffic-sub">—</span>
             </div>
         </div>
 
@@ -53,8 +56,9 @@
                 </svg>
             </div>
             <div class="stat-content">
-                <span class="stat-value" id="total-traffic">-</span>
+                <span class="stat-value" id="total-traffic">—</span>
                 <span class="stat-label">ترافیک کل</span>
+                <span class="stat-sub" id="total-traffic-sub">—</span>
             </div>
         </div>
 
@@ -66,28 +70,53 @@
                 </svg>
             </div>
             <div class="stat-content">
-                <span class="stat-value" id="today-connections">-</span>
+                <span class="stat-value" id="today-connections">—</span>
                 <span class="stat-label">اتصالات امروز</span>
+                <span class="stat-sub" id="today-connections-sub">—</span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-icon speed">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+                </svg>
+            </div>
+            <div class="stat-content">
+                <span class="stat-value" id="live-speed">—</span>
+                <span class="stat-label">سرعت لحظه‌ای</span>
+                <span class="stat-sub" id="live-speed-sub">—</span>
             </div>
         </div>
     </div>
 
-    <!-- System Resources (NEW) -->
-    <div class="sys-resources-wrapper">
-        <div class="sys-grid">
-            <div class="sys-meter">
-                <div class="sys-dial" id="cpu-dial" style="--val: 0%;"><span>0%</span></div>
-                <p>CPU</p>
+    <!-- Server -->
+    <div class="card server-card">
+        <div class="card-header">
+            <h3>وضعیت سرور</h3>
+            <span class="badge" id="server-uptime">—</span>
+        </div>
+        <div class="card-body server-body">
+            <div class="sys-grid">
+                <div class="sys-meter">
+                    <div class="sys-dial" id="cpu-dial" style="--val: 0%;"><span>—</span></div>
+                    <p>CPU</p>
+                </div>
+                <div class="sys-meter">
+                    <div class="sys-dial" id="ram-dial" style="--val: 0%;"><span>—</span></div>
+                    <p>RAM</p>
+                    <small id="ram-text" dir="ltr">—</small>
+                </div>
+                <div class="sys-meter">
+                    <div class="sys-dial" id="disk-dial" style="--val: 0%;"><span>—</span></div>
+                    <p>Disk</p>
+                    <small id="disk-text" dir="ltr">—</small>
+                </div>
             </div>
-            <div class="sys-meter">
-                <div class="sys-dial" id="ram-dial" style="--val: 0%;"><span>0%</span></div>
-                <p>RAM</p>
-                <small id="ram-text" dir="ltr">-</small>
-            </div>
-            <div class="sys-meter">
-                <div class="sys-dial" id="disk-dial" style="--val: 0%;"><span>0%</span></div>
-                <p>Disk</p>
-                <small id="disk-text" dir="ltr">-</small>
+            <div class="services-list" id="services-list">
+                <div class="empty-state small">
+                    <p>در حال بررسی سرویس‌ها…</p>
+                </div>
             </div>
         </div>
     </div>
@@ -193,6 +222,62 @@
         return ['info', 'warning', 'error', 'success'].includes(severity) ? severity : 'info';
     }
 
+    // A value that is missing/null is shown as "—", never as a fake 0.
+    // A real 0 (no traffic yet) is shown as "0 B" — it is a real number.
+    function fmtBytesOrDash(v) {
+        if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+        return formatBytes(Number(v));
+    }
+
+    function fmtSpeedOrDash(v) {
+        if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+        return formatBytes(Number(v)) + '/s';
+    }
+
+    function orDash(v) {
+        return (v === null || v === undefined || v === '') ? '—' : v;
+    }
+
+    // Connected-at comes in two shapes: ocserv "YYYY-MM-DD HH:MM:SS"
+    // (server-local, UTC) and VLESS ISO with an offset. Both are shown
+    // in the browser's local time (fa-IR).
+    function fmtDateTime(v) {
+        if (!v) return '—';
+        let s = String(v).trim();
+        if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(s)) {
+            s = s.replace(' ', 'T') + 'Z';
+        }
+        const d = new Date(s);
+        if (Number.isNaN(d.getTime())) return '—';
+        return d.toLocaleDateString('fa-IR') + ' ' + d.toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function protoLabel(protocol) {
+        if (protocol === 'vless') return 'VLESS';
+        if (protocol === 'ocserv') return 'OCServ';
+        if (protocol === 'both') return 'هر دو';
+        return protocol || '—';
+    }
+
+    // Chart labels from the API are "MM/DD" (e.g. "11/30"); show the
+    // Persian day/month instead of the raw US-style date.
+    function fmtChartLabel(label) {
+        const parts = String(label || '').split('/');
+        if (parts.length === 2) {
+            const month = parseInt(parts[0], 10);
+            const day = parseInt(parts[1], 10);
+            if (!isNaN(month) && !isNaN(day) && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                const d = new Date(new Date().getFullYear(), month - 1, day);
+                return d.toLocaleDateString('fa-IR', { day: 'numeric', month: 'short' });
+            }
+        }
+        return label;
+    }
+
+    function protoClass(protocol) {
+        return ['ocserv', 'vless', 'both'].includes(protocol) ? protocol : 'ocserv';
+    }
+
     let trafficChart = null;
 
     // Initialize dashboard
@@ -227,11 +312,13 @@
         await Promise.all([
             loadStats(),
             loadOnlineUsers(),
+            loadLiveSpeed(),
             loadAlerts(),
             loadBlockedIPs(),
             loadRecentConnections(),
             loadTrafficChart(),
-            loadSystemResources()
+            loadSystemResources(),
+            loadServicesStatus()
         ]);
     }
 
@@ -240,31 +327,52 @@
             const data = await apiGet('/api/dashboard/stats');
 
             document.getElementById('total-users').textContent = data.total_users;
+            document.getElementById('total-users-sub').textContent = `فعال: ${data.active_users}`;
             document.getElementById('online-users').textContent = data.online_users;
-            document.getElementById('today-traffic').textContent = formatBytes(data.today_traffic);
-            
-            // Fix total traffic not showing
-            const totalDisplay = document.getElementById('total-traffic');
-            if(totalDisplay) totalDisplay.textContent = formatBytes(data.total_traffic);
-            
+            document.getElementById('online-users-sub').textContent = `اتصال: ${data.online_connections}`;
+            document.getElementById('today-traffic').textContent = fmtBytesOrDash(data.today_traffic);
+            document.getElementById('today-traffic-sub').textContent =
+                `↓ دانلود ${fmtBytesOrDash(data.today_download)} · ↑ آپلود ${fmtBytesOrDash(data.today_upload)}`;
+            document.getElementById('total-traffic').textContent = fmtBytesOrDash(data.total_traffic);
+            document.getElementById('total-traffic-sub').textContent =
+                `↓ دانلود ${fmtBytesOrDash(data.total_download)} · ↑ آپلود ${fmtBytesOrDash(data.total_upload)}`;
             document.getElementById('today-connections').textContent = data.today_connections;
+            const alerts = (data.near_expiry_users || 0) + (data.near_quota_users || 0);
+            document.getElementById('today-connections-sub').textContent =
+                alerts > 0 ? `نزدیک به محدودیت: ${alerts}` : 'بدون هشدار محدودیت';
         } catch (error) {
             console.error('Error loading stats:', error);
+        }
+    }
+
+    async function loadLiveSpeed() {
+        try {
+            const rows = await apiGet('/api/dashboard/live-traffic');
+            let down = 0, up = 0;
+            (rows || []).forEach(r => {
+                down += Number(r.tx_speed) || 0;
+                up += Number(r.rx_speed) || 0;
+            });
+            document.getElementById('live-speed').textContent = fmtSpeedOrDash(down + up);
+            document.getElementById('live-speed-sub').textContent =
+                `↓ دانلود ${fmtSpeedOrDash(down)} · ↑ آپلود ${fmtSpeedOrDash(up)}`;
+        } catch (error) {
+            console.error('Error loading live speed:', error);
         }
     }
 
     async function loadSystemResources() {
         try {
             const res = await apiGet('/api/dashboard/system-resources');
-            if(res.live) {
+            if (res.live) {
                 const live = res.live;
                 document.getElementById('cpu-dial').style.setProperty('--val', live.cpu_percent + '%');
                 document.getElementById('cpu-dial').querySelector('span').textContent = Math.round(live.cpu_percent) + '%';
-                
+
                 document.getElementById('ram-dial').style.setProperty('--val', live.ram_percent + '%');
                 document.getElementById('ram-dial').querySelector('span').textContent = Math.round(live.ram_percent) + '%';
                 document.getElementById('ram-text').textContent = formatBytes(live.ram_used) + ' / ' + formatBytes(live.ram_total);
-                
+
                 document.getElementById('disk-dial').style.setProperty('--val', live.disk_percent + '%');
                 document.getElementById('disk-dial').querySelector('span').textContent = Math.round(live.disk_percent) + '%';
                 document.getElementById('disk-text').textContent = formatBytes(live.disk_used) + ' / ' + formatBytes(live.disk_total);
@@ -274,12 +382,67 @@
         }
     }
 
+    async function loadServicesStatus() {
+        try {
+            const data = await apiGet('/api/dashboard/services-status');
+            const container = document.getElementById('services-list');
+            const ports = data.ports || {};
+            const xrayPorts = ports.xray || {};
+            const xrayPortsText = Object.keys(xrayPorts).length > 0
+                ? Object.values(xrayPorts).join(' · ')
+                : '—';
+
+            const ocservUptime = data.ocserv && data.ocserv.uptime ? data.ocserv.uptime : '—';
+            document.getElementById('server-uptime').textContent =
+                data.ocserv && data.ocserv.online ? `OCServ: ${ocservUptime}` : 'OCServ خاموش است';
+
+            const rows = [
+                {
+                    name: 'OCServ',
+                    svc: data.ocserv,
+                    meta: `پورت ${ports.ocserv_tcp ?? '—'} (TCP/UDP)${data.ocserv && data.ocserv.version ? ' · ' + data.ocserv.version : ''}`
+                },
+                {
+                    name: 'Xray (VLESS)',
+                    svc: data.xray,
+                    meta: `پورت‌ها: ${xrayPortsText}`
+                },
+                {
+                    name: 'Nginx',
+                    svc: data.nginx,
+                    meta: 'پورت 443 / 80'
+                },
+                {
+                    name: 'Ghost Panel',
+                    svc: data.panel,
+                    meta: `پورت ${ports.panel ?? '—'} (داخلی)${data.panel && data.panel.version ? ' · نسخه ' + data.panel.version : ''}`
+                }
+            ];
+
+            container.innerHTML = rows.map(row => {
+                const online = row.svc && row.svc.online;
+                const uptime = row.svc && row.svc.uptime ? row.svc.uptime : '—';
+                return `
+                <div class="svc-row">
+                    <span class="status-dot ${online ? 'online' : 'offline'}"></span>
+                    <div class="svc-info">
+                        <span class="svc-name">${escapeHtml(row.name)}</span>
+                        <span class="svc-meta">${escapeHtml(row.meta)}</span>
+                    </div>
+                    <span class="svc-uptime">${online ? escapeHtml(uptime) : 'خاموش'}</span>
+                </div>`;
+            }).join('');
+        } catch (error) {
+            console.error('Error loading services status:', error);
+        }
+    }
+
     async function loadOnlineUsers() {
         try {
             const users = await apiGet('/api/dashboard/online-users');
             const container = document.getElementById('online-users-list');
 
-            if (users.length === 0) {
+            if (!users || users.length === 0) {
                 container.innerHTML = `
                 <div class="empty-state">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -293,54 +456,44 @@
                 return;
             }
 
-            // Group users by username
-            const grouped = {};
-            users.forEach(user => {
-                if (!grouped[user.username]) {
-                    grouped[user.username] = {
-                        username: user.username,
-                        client_ips: [],
-                        count: 0
-                    };
-                }
-                grouped[user.username].client_ips.push(user.client_ip);
-                grouped[user.username].count++;
-            });
-
-            container.innerHTML = Object.values(grouped).map((user, idx) => `
-            <div class="online-user-item">
-                <div class="user-info">
-                    <span class="user-avatar">${escapeHtml(user.username.charAt(0).toUpperCase())}</span>
-                    <div>
-                        <span class="user-name">${escapeHtml(user.username)} ${user.count > 1 ? `<span class="conn-badge">${user.count}</span>` : ''}</span>
-                        <div class="user-ip-wrap">
-                            <span class="user-ip">${escapeHtml(user.client_ips[0])}</span>
-                            ${user.count > 1 ? `<button class="btn-expand" onclick="toggleIPs('ips-${idx}')">(+${user.count - 1})</button>` : ''}
-                        </div>
-                        ${user.count > 1 ? `
-                        <div class="ip-list hidden" id="ips-${idx}">
-                            ${user.client_ips.slice(1).map(ip => `<span class="extra-ip">📱 ${escapeHtml(ip)}</span>`).join('')}
-                        </div>
-                        ` : ''}
+            container.innerHTML = users.map(user => {
+                // rx/tx follow the occtl direction: rx = server-received
+                // (upload), tx = server-sent (download).
+                const download = fmtBytesOrDash(user.tx);
+                const upload = fmtBytesOrDash(user.rx);
+                const downSpeed = fmtSpeedOrDash(user.down_speed);
+                const upSpeed = fmtSpeedOrDash(user.up_speed);
+                const sessions = (user.sessions || []).map(s => `
+                    <div class="conn-session">
+                        <span class="proto-badge ${protoClass(s.protocol)}">${escapeHtml(protoLabel(s.protocol))}</span>
+                        <span class="conn-ip" dir="ltr">${escapeHtml(s.client_ip || '—')}</span>
+                        <span class="conn-meta">VPN: <span dir="ltr">${escapeHtml(s.vpn_ip || '—')}</span> · از ${fmtDateTime(s.connected_at)}</span>
                     </div>
+                `).join('');
+                return `
+            <div class="online-user-block">
+                <div class="online-user-head">
+                    <span class="user-avatar">${escapeHtml((user.username || '?').charAt(0).toUpperCase())}</span>
+                    <div class="online-user-info">
+                        <span class="user-name">${escapeHtml(user.username)}
+                            <span class="proto-badge ${protoClass(user.protocol)}">${escapeHtml(protoLabel(user.protocol))}</span>
+                            ${(user.sessions || []).length > 1 ? `<span class="conn-badge">${user.sessions.length}</span>` : ''}
+                        </span>
+                        <span class="user-traffic">↓ دانلود ${download} · ↑ آپلود ${upload}</span>
+                        <span class="user-speed">سرعت ↓ ${downSpeed} · ↑ ${upSpeed}</span>
+                    </div>
+                    <button class="btn-icon danger" data-action="disconnect" data-username="${escapeHtml(user.username)}" title="قطع اتصال">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="18" y1="6" x2="6" y2="18"/>
+                            <line x1="6" y1="6" x2="18" y2="18"/>
+                        </svg>
+                    </button>
                 </div>
-                <button class="btn-icon danger" data-action="disconnect" data-username="${escapeHtml(user.username)}" title="قطع اتصال">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <line x1="18" y1="6" x2="6" y2="18"/>
-                        <line x1="6" y1="6" x2="18" y2="18"/>
-                    </svg>
-                </button>
-            </div>
-        `).join('');
+                ${sessions ? `<div class="conn-sessions">${sessions}</div>` : ''}
+            </div>`;
+            }).join('');
         } catch (error) {
             console.error('Error loading online users:', error);
-        }
-    }
-
-    function toggleIPs(id) {
-        const el = document.getElementById(id);
-        if (el) {
-            el.classList.toggle('hidden');
         }
     }
 
@@ -408,6 +561,19 @@
         }
     }
 
+    // Pick a human unit for the chart from the largest value, so MB-scale
+    // traffic is not drawn as a flat 0.00 GB line.
+    function chartUnit(maxBytes) {
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0;
+        let v = maxBytes;
+        while (v >= 1024 && i < units.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        return { unit: units[i], divisor: Math.pow(1024, i) };
+    }
+
     async function loadTrafficChart() {
         const days = document.getElementById('chart-days').value;
 
@@ -420,22 +586,29 @@
                 trafficChart.destroy();
             }
 
+            // Direction fix: traffic_in is server-received (upload) and
+            // traffic_out is server-sent (download) — the old chart had
+            // the two labels swapped. The API fields are unchanged.
+            const maxBytes = Math.max(0, ...data.traffic_in, ...data.traffic_out);
+            const { unit, divisor } = chartUnit(maxBytes);
+            const toUnit = b => b / divisor;
+
             trafficChart = new Chart(ctx, {
                 type: 'line',
                 data: {
-                    labels: data.labels,
+                    labels: data.labels.map(fmtChartLabel),
                     datasets: [
                         {
                             label: 'دانلود',
-                            data: data.traffic_in.map(b => b / (1024 * 1024 * 1024)), // Convert to GB
-                            borderColor: '#6366f1',
-                            backgroundColor: 'rgba(99, 102, 241, 0.1)',
+                            data: data.traffic_out.map(toUnit),
+                            borderColor: '#00e5a0',
+                            backgroundColor: 'rgba(0, 229, 160, 0.1)',
                             fill: true,
                             tension: 0.4
                         },
                         {
                             label: 'آپلود',
-                            data: data.traffic_out.map(b => b / (1024 * 1024 * 1024)), // Convert to GB
+                            data: data.traffic_in.map(toUnit),
                             borderColor: '#8b5cf6',
                             backgroundColor: 'rgba(139, 92, 246, 0.1)',
                             fill: true,
@@ -453,13 +626,23 @@
                             labels: {
                                 font: { family: 'Vazirmatn' }
                             }
+                        },
+                        tooltip: {
+                            rtl: true,
+                            callbacks: {
+                                label: (item) => ` ${item.dataset.label}: ${item.parsed.y.toFixed(2)} ${unit}`,
+                                footer: (items) => {
+                                    const total = items.reduce((sum, it) => sum + it.parsed.y, 0);
+                                    return `مجموع: ${total.toFixed(2)} ${unit}`;
+                                }
+                            }
                         }
                     },
                     scales: {
                         y: {
                             beginAtZero: true,
                             ticks: {
-                                callback: value => value.toFixed(2) + ' GB'
+                                callback: value => value.toFixed(2) + ' ' + unit
                             }
                         }
                     }

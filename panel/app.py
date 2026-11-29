@@ -42,6 +42,7 @@ from services.quota import quota_service
 from services.system_monitor import monitor_service
 from services.traffic import traffic_service
 from services.xray_online import get_xray_online
+from services.xray_stats import vless_traffic_accumulator
 
 # Configure logging with file rotation
 setup_logging()
@@ -77,6 +78,12 @@ async def vless_online_task():
     کاربرانی که vless_enabled ندارند دست نمی‌خورند؛ کاربری که فقط از
     VLESS وصل است هم first_connection و expire_date اش مثل ocserv
     محاسبه می‌شود تا انقضای مبتنی بر اولین اتصال برای او هم کار کند.
+
+    همین تسک ترافیک VLESS را هم انباشت می‌کند: دلتای شمارنده‌های تجمعی
+    stats API خروی به used_traffic و ردیف روزانه ConnectionLog اضافه
+    می‌شود تا /stats و /traffic-chart برای VLESS واقعی شوند
+    (services/xray_stats.py). انباشت هرگز exception بالا نمی‌آورد، پس
+    خرابی stats وضعیت آنلاین را خراب نمی‌کند.
     """
     try:
         online = await get_xray_online()
@@ -106,6 +113,9 @@ async def vless_online_task():
                         user.first_connection = now
                         if user.expire_days and user.expire_days > 0:
                             user.expire_date = now + timedelta(days=user.expire_days)
+            # VLESS traffic: accumulate the stats-API deltas into
+            # used_traffic + today's ConnectionLog row (never raises).
+            await vless_traffic_accumulator.accumulate(session, online)
             await session.commit()
     except Exception as e:
         logger.error(f"Error updating VLESS online status: {e}")

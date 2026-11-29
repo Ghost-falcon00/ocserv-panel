@@ -3,6 +3,8 @@ Dashboard API
 API داشبورد
 """
 
+import asyncio
+import time
 from datetime import datetime, date, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,22 +12,33 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from models.database import get_db
 from models.admin import Admin
 from models.user import User
 from models.connection_log import ConnectionLog
 from models.system_metric import SystemMetric
+from services import vless as vless_service
 from services.ocserv import ocserv_service
 from services.system_monitor import monitor_service
 from services.traffic import traffic_service
 from services.quota import quota_service
 from services.xray_online import get_xray_online
+from services.xray_stats import get_xray_stats, vless_traffic_accumulator
 from api.auth import get_current_admin
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
 
 
 # ========== Schemas ==========
+
+class ConnectionSession(BaseModel):
+    """یک اتصال (نشست) — برای لیست اتصالات هر کاربر آنلاین."""
+    protocol: str  # "ocserv" | "vless"
+    client_ip: str
+    vpn_ip: str
+    connected_at: str
+
 
 class OnlineUser(BaseModel):
     """کاربر آنلاین"""
@@ -37,6 +50,13 @@ class OnlineUser(BaseModel):
     user_agent: str
     rx: int
     tx: int
+    # Additive: protocol of this user ("ocserv" | "vless" | "both"),
+    # live speeds in bytes/sec (upload / download, user perspective),
+    # and the per-connection sessions behind the merged row.
+    protocol: str = "ocserv"
+    up_speed: int = 0
+    down_speed: int = 0
+    sessions: List[ConnectionSession] = []
 
 
 class ServerStatus(BaseModel):
@@ -58,6 +78,16 @@ class DashboardStats(BaseModel):
     today_connections: int
     near_expiry_users: int
     near_quota_users: int
+    # Additive: the up/down split, user perspective — download =
+    # traffic_out (server sent), upload = traffic_in (server received),
+    # the same direction occtl uses. From the connection logs, so a
+    # VLESS row (accumulated incrementally) is exact; an ocserv session
+    # still open is not in the split yet (its bytes are already in
+    # today_traffic / total_traffic, which come from used_traffic).
+    today_download: int = 0
+    today_upload: int = 0
+    total_download: int = 0
+    total_upload: int = 0
 
 
 class TrafficChartData(BaseModel):
@@ -154,6 +184,16 @@ async def get_dashboard_stats(
     total_traffic = await db.execute(select(func.sum(User.used_traffic)))
     total_traffic = total_traffic.scalar() or 0
 
+    # Direction split from the connection logs (traffic_in = upload,
+    # traffic_out = download — see the DashboardStats docstring).
+    total_split = await db.execute(
+        select(
+            func.coalesce(func.sum(ConnectionLog.traffic_in), 0),
+            func.coalesce(func.sum(ConnectionLog.traffic_out), 0),
+        )
+    )
+    total_upload, total_download = total_split.one()
+
     # Today's stats
     today = date.today()
     today_start = datetime.combine(today, datetime.min.time())
@@ -164,6 +204,8 @@ async def get_dashboard_stats(
     today_logs = today_logs.scalars().all()
     today_traffic = sum(log.traffic_in + log.traffic_out for log in today_logs)
     today_connections = len(today_logs)
+    today_upload = sum(log.traffic_in for log in today_logs)
+    today_download = sum(log.traffic_out for log in today_logs)
 
     # Users near limits
     all_users = await _active_users(db)
@@ -190,7 +232,11 @@ async def get_dashboard_stats(
         total_traffic=total_traffic,
         today_connections=today_connections,
         near_expiry_users=near_expiry,
-        near_quota_users=near_quota
+        near_quota_users=near_quota,
+        today_download=today_download,
+        today_upload=today_upload,
+        total_download=total_download,
+        total_upload=total_upload,
     )
 
 
@@ -200,52 +246,124 @@ async def get_online_users(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    لیست کاربران آنلاین — ocserv + VLESS.
+    لیست کاربران آنلاین — ocserv + VLESS، با اعداد واقعی.
 
-    ocserv از occtl می‌آید؛ VLESS از دیتابیس (vless_enabled و is_online)
-    که vless_online_task هر ۳۰ ثانیه از access log خروی به‌روز می‌کند
-    و IP و last_seen زنده از همان لاگ خوانده می‌شود. کاربری که از هر دو
-    راه وصل است ردیف جدا نمی‌گیرد؛ اطلاعات VLESS به ردیف ocserv او
-    اضافه می‌شود. لاگ دسترسی شمارنده بایت هر کاربر ندارد، پس rx/tx
-    برای VLESS صفر است (عدد ساخته نمی‌شود).
+    ocserv از occtl می‌آید (نشست‌ها + ترافیک + سرعت از
+    traffic_service)؛ VLESS از access log (IP و last_seen) + stats API
+    خروی (بایت تجمعی uplink/downlink) + سرعت لحظه‌ای از انباشت‌کننده
+    (services/xray_stats.py). کاربری که از هر دو راه وصل است یک ردیف
+    می‌گیرد و rx/tx و سرعتش جمع هر دو جریان است — بایت ocserv و VLESS
+    دو جریان جدا هستند و دوبار شمرده نمی‌شوند. جهت rx/tx مثل occtl
+    است (rx = دریافتی سرور = آپلود کاربر، tx = ارسالی سرور = دانلود).
     """
     ocserv_list = await ocserv_service.get_online_users()
-    merged = list(ocserv_list)
-    by_username = {}
-    for entry in merged:
-        by_username.setdefault(entry.get("username"), entry)
+
+    # ocserv sessions grouped by username (one dict per session).
+    ocserv_by_user = {}
+    for entry in ocserv_list:
+        username = entry.get("username")
+        if username:
+            ocserv_by_user.setdefault(username, []).append(entry)
 
     vless_map = await get_xray_online()
+    vless_stats = await get_xray_stats()
+    vless_speeds = vless_traffic_accumulator.get_last_stats()
+    ocserv_speeds = traffic_service.get_last_traffic()
 
     result = await db.execute(
         select(User).where(User.vless_enabled == True, User.is_online == True)
     )
-    vless_users = result.scalars().all()
+    vless_users = {u.username: u for u in result.scalars().all()}
 
-    for user in vless_users:
-        info = vless_map.get(user.username) or {}
-        ips = info.get("ips") or []
-        last_seen = info.get("last_seen") or ""
-        label = "VLESS" + (f" ({', '.join(ips)})" if ips else "")
-        existing = by_username.get(user.username)
-        if existing is not None:
-            # دوگانه (ocserv + VLESS): ردیف جدا نساز؛ اطلاعات VLESS را
-            # به ردیف ocserv اضافه کن تا کاربر دوبار دیده نشود.
-            agent = existing.get("user_agent") or ""
-            existing["user_agent"] = f"{agent} + {label}" if agent else label
-            if not existing.get("client_ip") and ips:
-                existing["client_ip"] = ips[0]
-        else:
-            merged.append({
-                "id": user.id,
-                "username": user.username,
-                "vpn_ip": "-",
-                "client_ip": ips[0] if ips else "",
-                "connected_at": last_seen,
-                "user_agent": label,
-                "rx": 0,
-                "tx": 0,
-            })
+    usernames = list(dict.fromkeys(
+        list(ocserv_by_user.keys()) + list(vless_users.keys())
+    ))
+
+    # ocserv per-user traffic (one occtl call per user, as before).
+    # None (occtl failure) means "unknown", not zero — but the row must
+    # still show the VLESS part, so a failed occtl read contributes 0
+    # here while the VLESS bytes stay real.
+    ocserv_traffic = {}
+    for username in usernames:
+        if username in ocserv_by_user:
+            ocserv_traffic[username] = (
+                await ocserv_service.get_user_traffic(username) or {}
+            )
+
+    merged = []
+    for username in usernames:
+        ocserv_sessions = ocserv_by_user.get(username, [])
+        vuser = vless_users.get(username)
+        vinfo = vless_map.get(username) or {}
+        vips = vinfo.get("ips") or []
+        vfirst = vinfo.get("first_seen") or {}
+        vlast_seen = vinfo.get("last_seen") or ""
+
+        ocserv_rx = (ocserv_traffic.get(username) or {}).get("rx", 0) or 0
+        ocserv_tx = (ocserv_traffic.get(username) or {}).get("tx", 0) or 0
+        vstat = vless_stats.get(username) or {}
+        v_up = vstat.get("uplink", 0) or 0
+        v_down = vstat.get("downlink", 0) or 0
+
+        osp = ocserv_speeds.get(username) or {}
+        vsp = vless_speeds.get(username) or {}
+        up_speed = int((osp.get("rx_speed", 0) or 0) + (vsp.get("up_speed", 0) or 0))
+        down_speed = int((osp.get("tx_speed", 0) or 0) + (vsp.get("down_speed", 0) or 0))
+
+        in_ocserv = bool(ocserv_sessions)
+        in_vless = vuser is not None
+        protocol = (
+            "both" if (in_ocserv and in_vless)
+            else ("ocserv" if in_ocserv else "vless")
+        )
+
+        sessions = []
+        for s in ocserv_sessions:
+            sessions.append(ConnectionSession(
+                protocol="ocserv",
+                client_ip=s.get("client_ip") or "",
+                vpn_ip=s.get("vpn_ip") or "",
+                connected_at=s.get("connected_at") or "",
+            ))
+        for ip in vips:
+            sessions.append(ConnectionSession(
+                protocol="vless",
+                client_ip=ip,
+                vpn_ip="-",
+                connected_at=vfirst.get(ip) or vlast_seen,
+            ))
+        # A VLESS user flagged online but with no access-log line in
+        # the window (idle) still gets one row so they stay visible.
+        if in_vless and not vips:
+            sessions.append(ConnectionSession(
+                protocol="vless",
+                client_ip="",
+                vpn_ip="-",
+                connected_at=vlast_seen,
+            ))
+
+        first_ocserv = ocserv_sessions[0] if ocserv_sessions else {}
+        ocserv_agent = first_ocserv.get("user_agent") or ""
+        label = "VLESS" + (f" ({', '.join(vips)})" if vips else "")
+        user_agent = (
+            f"{ocserv_agent} + {label}" if (ocserv_agent and in_vless)
+            else (ocserv_agent or label)
+        )
+
+        merged.append(OnlineUser(
+            id=vuser.id if vuser is not None else (first_ocserv.get("id") or 0),
+            username=username,
+            vpn_ip=first_ocserv.get("vpn_ip") or "-",
+            client_ip=first_ocserv.get("client_ip") or (vips[0] if vips else ""),
+            connected_at=first_ocserv.get("connected_at") or vlast_seen,
+            user_agent=user_agent,
+            rx=ocserv_rx + v_up,
+            tx=ocserv_tx + v_down,
+            protocol=protocol,
+            up_speed=up_speed,
+            down_speed=down_speed,
+            sessions=sessions,
+        ))
 
     return merged
 
@@ -258,11 +376,17 @@ async def get_live_traffic(
     """
     ترافیک لحظه‌ای همه کاربران آنلاین
     با سرعت و اطلاعات اتصال
+
+    ocserv از occtl می‌آید؛ VLESS از stats API خروی (بایت تجمعی) +
+    سرعت لحظه‌ای از انباشت‌کننده. rx/tx و سرعت‌ها جمع هر دو جریان‌اند
+    (دو جریان جدا — دوبار شمرده نمی‌شوند). جهت مثل occtl است:
+    rx = دریافتی سرور (آپلود)، tx = ارسالی سرور (دانلود).
     """
     online_users = await ocserv_service.get_online_users()
 
     # Group by username
     user_data = {}
+    user_protocols = {}
     for conn in online_users:
         username = conn.get('username')
         if username not in user_data:
@@ -271,14 +395,14 @@ async def get_live_traffic(
                 'connections': [],
                 'client_ips': []
             }
+            user_protocols[username] = set()
+        user_protocols[username].add('ocserv')
         user_data[username]['connections'].append(conn)
         if conn.get('client_ip'):
             user_data[username]['client_ips'].append(conn.get('client_ip'))
 
     # VLESS-only users have no ocserv session, so without this they are
-    # invisible here — same merge as get_online_users. Their rx/tx and
-    # speeds stay 0: the Xray access log carries no byte counters, and
-    # ocserv_service.get_user_traffic returns zeros for them below.
+    # invisible here — same merge as get_online_users.
     vless_map = await get_xray_online()
     vless_result = await db.execute(
         select(User).where(User.vless_enabled == True, User.is_online == True)
@@ -286,6 +410,7 @@ async def get_live_traffic(
     for vuser in vless_result.scalars().all():
         info = vless_map.get(vuser.username) or {}
         ips = info.get("ips") or []
+        user_protocols.setdefault(vuser.username, set()).add('vless')
         if vuser.username in user_data:
             # Dual (ocserv + VLESS): no separate row, just merge the IPs.
             for ip in ips:
@@ -303,6 +428,12 @@ async def get_live_traffic(
                 ],
                 'client_ips': list(ips),
             }
+
+    # Real VLESS bytes (cumulative, stats API) and live speeds (the
+    # accumulator's delta cache). A missing entry means "no VLESS
+    # traffic", never a fabricated number.
+    vless_stats = await get_xray_stats()
+    vless_speeds = vless_traffic_accumulator.get_last_stats()
 
     # One query for all online users (was one query per user).
     # User.username is unique, so the map lookup below is exactly the
@@ -325,15 +456,29 @@ async def get_live_traffic(
         rx_speed = last.get('rx_speed', 0) if last else 0
         tx_speed = last.get('tx_speed', 0) if last else 0
 
+        # VLESS part: cumulative bytes from the stats API, live speed
+        # from the accumulator's delta cache.
+        vstat = vless_stats.get(username) or {}
+        vsp = vless_speeds.get(username) or {}
+        rx_speed += vsp.get('up_speed', 0) or 0
+        tx_speed += vsp.get('down_speed', 0) or 0
+
         # Get user from DB
         user = users_by_name.get(username)
 
+        protocols = user_protocols.get(username, set())
+        protocol = (
+            "both" if len(protocols) > 1
+            else (next(iter(protocols)) if protocols else "ocserv")
+        )
+
         result.append({
             'username': username,
+            'protocol': protocol,
             'connections': len(data['connections']),
             'client_ips': list(set(data['client_ips'])),
-            'rx_bytes': traffic.get('rx', 0),
-            'tx_bytes': traffic.get('tx', 0),
+            'rx_bytes': (traffic.get('rx', 0) or 0) + (vstat.get('uplink', 0) or 0),
+            'tx_bytes': (traffic.get('tx', 0) or 0) + (vstat.get('downlink', 0) or 0),
             'rx_speed': rx_speed,
             'tx_speed': tx_speed,
             'total_used': user.used_traffic if user else 0,
@@ -359,6 +504,126 @@ async def get_server_status(
         uptime=status.get("uptime", ""),
         version=status.get("version", "")
     )
+
+
+async def _systemctl_is_active(unit: str) -> bool:
+    """`systemctl is-active` — read-only, no sudo needed."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "systemctl", "is-active", unit,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=5)
+        return (
+            process.returncode == 0
+            and stdout.decode("utf-8", errors="ignore").strip() == "active"
+        )
+    except Exception:
+        return False
+
+
+async def _systemctl_uptime_seconds(unit: str):
+    """Seconds since the unit became active, or None when unknown.
+
+    ActiveEnterTimestampMonotonic is microseconds on CLOCK_MONOTONIC —
+    the same clock time.monotonic() reads in this process — so the
+    difference is a real uptime and needs no locale-dependent parsing.
+    """
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "systemctl", "show", unit,
+            "-p", "ActiveEnterTimestampMonotonic", "--value",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=5)
+        raw = stdout.decode("utf-8", errors="ignore").strip()
+        if not raw or raw in ("n/a", "0"):
+            return None
+        entered = int(raw) / 1_000_000
+        uptime = time.monotonic() - entered
+        return uptime if uptime >= 0 else None
+    except Exception:
+        return None
+
+
+def _format_uptime(seconds) -> str:
+    """Human uptime ("3d 4h", "2h 15m", "40s"); "" when unknown."""
+    if seconds is None:
+        return ""
+    seconds = int(seconds)
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    if minutes > 0:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+@router.get("/services-status")
+async def get_services_status(
+    current_admin: Admin = Depends(get_current_admin)
+):
+    """
+    وضعیت سرویس‌ها: ocserv، Xray، nginx و خود پنل + پورت‌ها.
+
+    ocserv از occtl می‌آید (مثل /server-status)؛ Xray و nginx از
+    `systemctl is-active` (فقط خواندنی، بدون sudo). پنل همیشه online
+    است — همین endpoint را سرو می‌کند. پورت‌ها از تک‌منبع حقیقت خوانده
+    می‌شوند (settings برای ocserv/پنل، vless_public.json برای Xray) و
+    هرگز literal نیستند؛ اگر VLESS پیکربندی نشده باشد، پورت‌های Xray
+    خالی‌اند و UI برایشان «—» نشان می‌دهد، نه عدد ساخته‌شده.
+    """
+    ocserv = await ocserv_service.get_status()
+    xray_on = await _systemctl_is_active("xray")
+    nginx_on = await _systemctl_is_active("nginx")
+    xray_up = await _systemctl_uptime_seconds("xray") if xray_on else None
+    nginx_up = await _systemctl_uptime_seconds("nginx") if nginx_on else None
+
+    xray_ports = {}
+    params = vless_service.load_public_params()
+    if params:
+        for egress, inbound in (params.get("inbounds") or {}).items():
+            if (inbound or {}).get("port"):
+                xray_ports[egress] = inbound["port"]
+
+    return {
+        "ocserv": {
+            "online": bool(ocserv.get("online")),
+            "status": ocserv.get("status", "unknown") or "unknown",
+            "uptime": ocserv.get("uptime", "") or "",
+            "version": ocserv.get("version", "") or "",
+        },
+        "xray": {
+            "online": xray_on,
+            "status": "running" if xray_on else "stopped",
+            "uptime": _format_uptime(xray_up),
+            "version": "",
+        },
+        "nginx": {
+            "online": nginx_on,
+            "status": "running" if nginx_on else "stopped",
+            "uptime": _format_uptime(nginx_up),
+            "version": "",
+        },
+        "panel": {
+            "online": True,
+            "status": "running",
+            "uptime": "",
+            "version": settings.APP_VERSION,
+        },
+        "ports": {
+            "ocserv_tcp": settings.OCSERV_TCP_PORT,
+            "ocserv_udp": settings.OCSERV_UDP_PORT,
+            "panel": settings.PANEL_PORT,
+            "xray": xray_ports,
+        },
+    }
 
 
 @router.get("/system-resources")
