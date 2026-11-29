@@ -170,6 +170,20 @@
 
 {% block scripts %}
 <script>
+    // Fallback if app.js has not defined escapeHtml yet (it is defined globally in app.js).
+    if (typeof escapeHtml !== 'function') {
+        var escapeHtml = function (value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+    }
+
+    // Allow only a hex color (e.g. #6366f1) in a style attribute; anything else falls back.
+    function safeHexColor(color) {
+        return /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#6366f1';
+    }
+
     let currentPage = 1;
     let searchTimeout = null;
 
@@ -177,6 +191,18 @@
         checkAuth();
         loadUsers();
         loadGroupsList();
+
+        // Delegated handler for row action buttons (username travels via
+        // data-username, never interpolated into an onclick handler).
+        document.getElementById('users-table-body').addEventListener('click', (event) => {
+            const btn = event.target.closest('[data-action]');
+            if (!btn) return;
+            const id = Number(btn.dataset.userId);
+            const username = btn.dataset.username || '';
+            if (btn.dataset.action === 'edit') editUser(id);
+            else if (btn.dataset.action === 'disconnect') disconnectUser(id, username);
+            else if (btn.dataset.action === 'delete') deleteUser(id, username);
+        });
     });
 
     async function loadGroupsList() {
@@ -185,7 +211,7 @@
             const select = document.getElementById('user-group');
             select.innerHTML = '<option value="">\u0628\u062f\u0648\u0646 \u06af\u0631\u0648\u0647</option>';
             (data.groups || []).forEach(g => {
-                select.innerHTML += `<option value="${g.id}">${g.name}</option>`;
+                select.innerHTML += `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`;
             });
         } catch(e) { /* ignore */ }
     }
@@ -229,10 +255,10 @@
         <tr>
             <td>
                 <div class="user-cell">
-                    <span class="user-avatar ${user.is_online ? 'online' : ''}">${user.username.charAt(0).toUpperCase()}</span>
+                    <span class="user-avatar ${user.is_online ? 'online' : ''}">${escapeHtml(user.username.charAt(0).toUpperCase())}</span>
                     <div>
-                        <span class="user-name">${user.username}</span>
-                        ${user.note ? `<span class="user-note">${user.note}</span>` : ''}
+                        <span class="user-name">${escapeHtml(user.username)}</span>
+                        ${user.note ? `<span class="user-note">${escapeHtml(user.note)}</span>` : ''}
                     </div>
                 </div>
             </td>
@@ -245,7 +271,7 @@
             </td>
             <td>
                 ${user.group_name ? 
-                    `<span class="group-badge" style="border-color:${user.group_color || '#6366f1'}">${user.group_name}</span>` : 
+                    `<span class="group-badge" style="border-color:${safeHexColor(user.group_color)}">${escapeHtml(user.group_name)}</span>` : 
                     '<span class="text-muted" style="font-size:0.8rem;">—</span>'
                 }
             </td>
@@ -274,21 +300,21 @@
             </td>
             <td>
                 <div class="action-buttons">
-                    <button class="btn-icon" onclick="editUser(${user.id})" title="ویرایش">
+                    <button class="btn-icon" data-action="edit" data-user-id="${escapeHtml(user.id)}" title="ویرایش">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
                         </svg>
                     </button>
                     ${user.is_online ? `
-                        <button class="btn-icon warning" onclick="disconnectUser(${user.id}, '${user.username}')" title="قطع اتصال">
+                        <button class="btn-icon warning" data-action="disconnect" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" title="قطع اتصال">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <line x1="18" y1="6" x2="6" y2="18"/>
                                 <line x1="6" y1="6" x2="18" y2="18"/>
                             </svg>
                         </button>
                     ` : ''}
-                    <button class="btn-icon danger" onclick="deleteUser(${user.id}, '${user.username}')" title="حذف">
+                    <button class="btn-icon danger" data-action="delete" data-user-id="${escapeHtml(user.id)}" data-username="${escapeHtml(user.username)}" title="حذف">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <polyline points="3 6 5 6 21 6"/>
                             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
