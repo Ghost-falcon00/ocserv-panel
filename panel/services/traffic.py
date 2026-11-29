@@ -102,6 +102,15 @@ class TrafficService:
 
         # Get detailed traffic for this user
         traffic = await ocserv_service.get_user_traffic(username)
+        if traffic is None:
+            # Transient occtl failure: skip this cycle entirely. The
+            # previous snapshot must NOT be overwritten with zeros —
+            # the next successful cycle would then count the whole
+            # session's traffic-so-far a second time. The user's
+            # online flag / connection count above are already set
+            # from the (successful) show-users read.
+            logger.warning(f"Skipping traffic update for {username}: occtl read failed")
+            return
         current_rx = traffic['rx']
         current_tx = traffic['tx']
 

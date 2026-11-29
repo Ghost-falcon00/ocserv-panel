@@ -224,15 +224,25 @@ class OCServService:
             logger.error(f"Error getting status: {e}")
             return {"status": "error", "online": False, "error": str(e)}
 
-    async def get_user_traffic(self, username: str) -> Dict[str, int]:
-        """دریافت ترافیک یک کاربر خاص"""
+    async def get_user_traffic(self, username: str) -> Dict[str, int] | None:
+        """دریافت ترافیک یک کاربر خاص
+
+        Returns None when the occtl read fails (non-zero exit or
+        exception) instead of {"rx": 0, "tx": 0}: a zero snapshot is
+        indistinguishable from a real one, and the traffic service
+        would overwrite its last snapshot with zeros and then count
+        the whole session's traffic a second time on the next
+        successful cycle. Callers must treat None as "skip this
+        cycle". A user with genuinely no traffic still returns
+        {"rx": 0, "tx": 0} (occtl succeeds, no RX: line).
+        """
         try:
             returncode, stdout, _ = await self._run_command(
                 [self.occtl, "show", "user", username]
             )
 
             if returncode != 0:
-                return {"rx": 0, "tx": 0}
+                return None
 
             rx, tx = 0, 0
 
@@ -261,7 +271,7 @@ class OCServService:
             return {"rx": rx, "tx": tx}
         except Exception as e:
             logger.error(f"Error getting traffic for {username}: {e}")
-            return {"rx": 0, "tx": 0}
+            return None
 
     # ========== مدیریت سرور ==========
 
