@@ -1,5 +1,5 @@
 /**
- * OCServ Panel - Main JavaScript
+ * Ghost Panel - Main JavaScript
  * توابع اصلی جاوااسکریپت
  */
 
