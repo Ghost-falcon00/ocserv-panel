@@ -1,23 +1,46 @@
-#!/opt/ocserv-panel/venv/bin/python3
+#!/usr/bin/env python3
+"""ocserv disconnect hook: remove the user's firewall rules.
+
+Shares its setup (self-located panel path, venv re-exec, logging)
+with on_connect.py via ``scripts/panel_hook.py`` instead of
+copy-pasting the boilerplate. Exit code is always 0: a disconnect
+hook must never fail the disconnect, and the original swallowed all
+errors silently — the only change is that errors are now logged to
+``panel/logs/firewall.log`` instead of disappearing.
+"""
+import asyncio
 import os
 import sys
-import asyncio
+from pathlib import Path
 
-# Add panel directory to path
-sys.path.insert(0, '/opt/ocserv-panel/panel')
+# --- Shared hook setup (stdlib only; must run before any panel import) ---
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import panel_hook  # noqa: E402
 
-from services.firewall_service import FirewallService
+panel_hook.ensure_venv()          # re-exec under <panel-root>/venv if needed
+panel_hook.setup_panel_path()     # <panel-root>/panel onto sys.path
+logger = panel_hook.setup_logging("ocserv-disconnect")
 
-async def main():
-    vpn_ip = os.environ.get('IP_REMOTE')
-    
+from services.firewall_service import FirewallService  # noqa: E402
+
+
+async def main() -> int:
+    """Remove firewall rules for the disconnecting VPN IP. Always 0."""
+    vpn_ip = os.environ.get("IP_REMOTE")
+
     if not vpn_ip:
-        return
-        
+        logger.warning("on_disconnect: missing IP_REMOTE in environment.")
+        return 0
+
+    logger.info(f"Disconnect triggered: vpn_ip={vpn_ip}")
     await FirewallService.remove_user_rules(vpn_ip)
+    logger.info("Firewall rules removed.")
+    return 0
+
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
-    except Exception:
-        pass
+        sys.exit(asyncio.run(main()))
+    except Exception as e:
+        logger.error(f"Fatal error in on_disconnect hook: {e}")
+        sys.exit(0)
