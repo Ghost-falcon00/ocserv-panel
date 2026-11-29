@@ -2007,6 +2007,31 @@ textarea:focus {
     .card-body {
         padding: 16px;
     }
+
+    /* Resource rings: 3×100px dials + 2rem gaps need ~364px and overflow a
+       ~320px phone content width, clipping the leftmost (Disk) ring in RTL.
+       Shrink the dials and gaps on phones. */
+    .sys-resources-wrapper {
+        padding: 1rem;
+    }
+
+    .sys-grid {
+        gap: 0.75rem;
+        flex-wrap: wrap;
+    }
+
+    .sys-meter {
+        min-width: 0;
+    }
+
+    .sys-dial {
+        width: 76px;
+        height: 76px;
+    }
+
+    .sys-dial span {
+        font-size: 1rem;
+    }
 }
 
 /* ========== Blocked IPs ========== */
