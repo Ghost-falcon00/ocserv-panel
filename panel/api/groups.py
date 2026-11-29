@@ -240,17 +240,41 @@ async def assign_users(
     # Verify group exists
     group = await get_group_or_404(db, group_id)
 
-    # Update users
+    # Update users. The (username, is_online, previous group) of every
+    # user whose group actually changes is captured before the commit
+    # (ORM objects expire on commit).
+    changed = []
+    assigned = 0
     for user_id in data.user_ids:
         user_result = await db.execute(
             select(User).where(User.id == user_id)
         )
         user = user_result.scalar_one_or_none()
         if user:
+            if user.group_id != group_id:
+                changed.append((user.username, user.is_online, user.group_id))
             user.group_id = group_id
+            assigned += 1
 
     await db.commit()
-    return {"message": f"{len(data.user_ids)} کاربر به گروه {group.name} اضافه شدند"}
+
+    # Apply firewall rules for the new group (and re-apply the previous
+    # groups' rules for the members left behind), then disconnect the
+    # moved online users so they re-authenticate under the new group's
+    # rules — the same disconnect the user-update path does on a group
+    # change. Without this a moved user keeps the old group's
+    # iptables/DNS rules until their next reconnect.
+    affected_groups = {group_id}
+    for _username, _is_online, old_group_id in changed:
+        if old_group_id is not None:
+            affected_groups.add(old_group_id)
+    for affected_id in affected_groups:
+        await FirewallService.sync_group(affected_id, db)
+    for username, is_online, _old_group_id in changed:
+        if is_online:
+            await ocserv_service.disconnect_user(username)
+
+    return {"message": f"{assigned} کاربر به گروه {group.name} اضافه شدند"}
 
 
 @router.post("/{group_id}/unassign")
@@ -264,15 +288,29 @@ async def unassign_users(
     # Verify group exists (same as assign_users)
     await get_group_or_404(db, group_id)
 
+    # (username, is_online) of every user actually removed, captured
+    # before the commit (ORM objects expire on commit).
+    changed = []
     for user_id in data.user_ids:
         user_result = await db.execute(
             select(User).where(User.id == user_id, User.group_id == group_id)
         )
         user = user_result.scalar_one_or_none()
         if user:
+            changed.append((user.username, user.is_online))
             user.group_id = None
 
     await db.commit()
+
+    # Re-apply the group's rules for the members left behind, then
+    # disconnect the removed online users so they re-authenticate with
+    # no group rules — the same disconnect the user-update path does
+    # on a group change.
+    await FirewallService.sync_group(group_id, db)
+    for username, is_online in changed:
+        if is_online:
+            await ocserv_service.disconnect_user(username)
+
     return {"message": "کاربران از گروه خارج شدند"}
 
 
