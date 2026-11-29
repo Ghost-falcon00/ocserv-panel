@@ -184,8 +184,14 @@ async def update_setting(
     if config_key:
         success = await ocserv_service.update_config(config_key, setting_data.value)
         if not success:
-            # Config file update failed, but DB is saved
-            pass
+            # The DB row is saved, but the OCServ config file was NOT
+            # updated: report the failure instead of returning success
+            # with a stale config, so the caller can retry or fix the
+            # config file instead of believing the setting applied.
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="تنظیم در دیتابیس ذخیره شد اما نوشتن در فایل کانفیگ OCServ ناموفق بود",
+            )
 
     return _item_from_row(setting)
 
