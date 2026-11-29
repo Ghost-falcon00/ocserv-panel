@@ -203,17 +203,35 @@ install_dependencies() {
     log_success "Dependencies installed"
 }
 
+# Let's Encrypt auto-renewal cron. CERTBOT_CMD must be set by the caller
+# (snap certbot if present, else certbot). The panel is restarted after
+# renewal because uvicorn reads the certificate files at startup and
+# would otherwise keep serving the old certificate after a renewal.
+setup_renewal_cron() {
+    cat > /etc/cron.d/certbot-ocserv << CRONEOF
+0 0 1 * * root $CERTBOT_CMD renew --quiet && systemctl reload ocserv && systemctl restart ocserv-panel
+CRONEOF
+}
+
 setup_ssl() {
     log_info "Setting up SSL certificate for $DOMAIN..."
-    
+
     # Create SSL directory
     mkdir -p /etc/ocserv/ssl
-    
+
     # Check if Let's Encrypt cert already exists
     if [[ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]]; then
         log_info "Found existing Let's Encrypt certificate"
         ln -sf /etc/letsencrypt/live/$DOMAIN/fullchain.pem /etc/ocserv/ssl/server-cert.pem
         ln -sf /etc/letsencrypt/live/$DOMAIN/privkey.pem /etc/ocserv/ssl/server-key.pem
+        # The cert already exists, but auto-renewal still needs its cron:
+        # without it the certificate expires and the panel keeps serving it.
+        if [[ -x /snap/bin/certbot ]]; then
+            CERTBOT_CMD="/snap/bin/certbot"
+        else
+            CERTBOT_CMD="certbot"
+        fi
+        setup_renewal_cron
         log_success "Using existing Let's Encrypt certificate"
         return
     fi
@@ -287,11 +305,9 @@ setup_ssl() {
             ln -sf /etc/letsencrypt/live/$DOMAIN/fullchain.pem /etc/ocserv/ssl/server-cert.pem
             ln -sf /etc/letsencrypt/live/$DOMAIN/privkey.pem /etc/ocserv/ssl/server-key.pem
             log_success "Let's Encrypt certificate obtained"
-            
+
             # Setup auto-renewal (with the certbot command actually used above)
-            cat > /etc/cron.d/certbot-ocserv << CRONEOF
-0 0 1 * * root $CERTBOT_CMD renew --quiet && systemctl reload ocserv
-CRONEOF
+            setup_renewal_cron
         else
             log_warning "Let's Encrypt failed. Creating self-signed certificate..."
             create_self_signed_cert
