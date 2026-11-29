@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ورود به پنل | OCServ Panel</title>
+    <title>ورود | GHOST PANEL</title>
     <link rel="stylesheet" href="/static/css/style.css">
 </head>
 
@@ -20,23 +20,22 @@
         <div class="login-card">
             <div class="login-header">
                 <div class="login-logo">
-                    <svg width="60" height="60" viewBox="0 0 60 60" fill="none">
-                        <circle cx="30" cy="30" r="27" stroke="url(#loginGradient)" stroke-width="4" />
-                        <path d="M30 12L30 48M12 30L48 30" stroke="url(#loginGradient)" stroke-width="3"
-                            stroke-linecap="round" />
-                        <defs>
-                            <linearGradient id="loginGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stop-color="#6366f1" />
-                                <stop offset="100%" stop-color="#8b5cf6" />
-                            </linearGradient>
-                        </defs>
+                    <svg width="72" height="72" viewBox="0 0 64 64" fill="none">
+                        <path
+                            d="M32 6 C18 6 10 16 10 28 C10 38 14 44 18 47 L18 54 L24 54 L24 49 L28 49 L28 54 L36 54 L36 49 L40 49 L40 54 L46 54 L46 47 C50 44 54 38 54 28 C54 16 46 6 32 6 Z"
+                            stroke="#00e5a0" stroke-width="2.5" stroke-linejoin="round" />
+                        <circle cx="24" cy="28" r="4.5" fill="#00e5a0" />
+                        <circle cx="40" cy="28" r="4.5" fill="#00e5a0" />
+                        <path d="M32 34 L29 40 L35 40 Z" fill="#00e5a0" />
                     </svg>
                 </div>
-                <h1>OCServ Panel</h1>
-                <p>پنل مدیریت VPN</p>
+                <h1 class="wordmark">GHOST PANEL</h1>
+                <p>پنل مدیریت OCServ — panel.darbedarbot.ir</p>
             </div>
 
             <form id="login-form" class="login-form">
+                <div class="login-error" id="login-error" hidden></div>
+
                 <div class="form-group">
                     <label for="username">نام کاربری</label>
                     <div class="input-wrapper">
@@ -74,11 +73,11 @@
                     </div>
                 </div>
 
-                <div class="form-group">
-                    <label class="checkbox-label">
+                <div class="form-group remember-row">
+                    <label class="remember-switch" for="remember">
                         <input type="checkbox" id="remember" name="remember">
-                        <span class="checkbox-custom"></span>
-                        مرا به خاطر بسپار
+                        <span class="switch-track"><span class="switch-thumb"></span></span>
+                        <span class="remember-label">مرا به خاطر بسپار <small>۳۰ روز</small></span>
                     </label>
                 </div>
 
@@ -118,20 +117,34 @@
             }
         }
 
+        // Inline error box (no alert dialogs)
+        const errorBox = document.getElementById('login-error');
+        function showLoginError(message) {
+            errorBox.textContent = message;
+            errorBox.hidden = false;
+        }
+        function hideLoginError() {
+            errorBox.hidden = true;
+            errorBox.textContent = '';
+        }
+
         // Login form submit
         document.getElementById('login-form').addEventListener('submit', async (e) => {
             e.preventDefault();
+            hideLoginError();
 
             const btn = document.getElementById('login-btn');
             btn.classList.add('loading');
 
             const username = document.getElementById('username').value;
             const password = document.getElementById('password').value;
+            const remember = document.getElementById('remember').checked;
 
             try {
                 const formData = new FormData();
                 formData.append('username', username);
                 formData.append('password', password);
+                formData.append('remember', remember ? 'true' : 'false');
 
                 const response = await fetch('/api/auth/login', {
                     method: 'POST',
@@ -146,10 +159,10 @@
                     // stored in localStorage.
                     window.location.href = '/dashboard';
                 } else {
-                    alert(data.detail || 'خطا در ورود');
+                    showLoginError(data.detail || 'خطا در ورود');
                 }
             } catch (error) {
-                alert('خطا در اتصال به سرور');
+                showLoginError('خطا در اتصال به سرور');
             } finally {
                 btn.classList.remove('loading');
             }
