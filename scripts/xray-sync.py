@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""
+xray-sync — همگام‌سازی کاربران VLESS پنل با Xray (اجرا به‌عنوان root)
+
+این اسکریپت را پنل (به‌عنوان botdev) با sudo صدا می‌زند؛ خودش روی هاست
+به‌عنوان root اجرا می‌شود:
+    sudo /home/botdev/ocserv-panel/bin/xray-sync
+
+کار اسکریپت:
+  1. خواندن کاربران دارای vless_enabled=1 و vless_uuid از SQLite پنل
+     (فقط خواندنی، با retry برای قفل دیتابیس).
+  2. بارگذاری /usr/local/etc/xray/config.json و جایگزینی لیست clients
+     هر سه inbound با VLESS (بر اساس tag) با همان کاربران.
+  3. نوشتن کانفیگ جدید در فایل موقت، تست با `xray -test`، و فقط بعد
+     از تست موفق: بکاپ کانفیگ قبلی (نگه‌داشتن ۳ نسخه آخر) + جایگزینی
+     اتمیک (tmp + rename) + `systemctl restart xray`.
+
+در هر خطا، با پیام واضح و کد خروج غیرصفر خارج می‌شود و کانفیگ خراب
+هرگز جای کانفیگ سالم را نمی‌گیرد. هیچ کلید خصوصی یا رمزی اینجا نیست.
+"""
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# سه inbound با VLESS روی هاست (هر کدام کلید Reality و shortId خودش را دارد؛
+# فقط tag برای پیدا کردنشان استفاده می‌شود — مقادیر خصوصی اینجا خوانده نمی‌شوند).
+VLESS_INBOUND_TAGS = (
+    "vless-reality-vision",   # direct — 8444
+    "vless-reality-warp",     # warp — 8445
+    "vless-reality-proton",   # proton — 8446
+)
+
+XRAY_CONFIG = Path("/usr/local/etc/xray/config.json")
+XRAY_BIN = shutil.which("xray") or "/usr/local/bin/xray"
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+BACKUPS_TO_KEEP = 3
+
+
+def fail(msg: str, code: int = 1) -> "SystemExit":
+    print(f"xray-sync: ERROR: {msg}", file=sys.stderr)
+    return SystemExit(code)
+
+
+def panel_db_path() -> Path:
+    panel_path = os.environ.get("PANEL_PATH", "/home/botdev/ocserv-panel")
+    return Path(panel_path) / "panel" / "data" / "panel.db"
+
+
+def load_vless_users(db_path: Path) -> list:
+    """خواندن UUID کاربران VLESS فعال از دیتابیس پنل (فقط خواندنی)."""
+    if not db_path.exists():
+        raise FileNotFoundError(f"panel database not found: {db_path}")
+    last_err = None
+    for attempt in range(5):
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+            try:
+                rows = conn.execute(
+                    "SELECT vless_uuid FROM users "
+                    "WHERE vless_enabled = 1 AND vless_uuid IS NOT NULL"
+                ).fetchall()
+            finally:
+                conn.close()
+            break
+        except sqlite3.OperationalError as e:
+            last_err = e
+            time.sleep(0.5 * (attempt + 1))
+    else:
+        raise RuntimeError(f"could not read panel DB after retries: {last_err}")
+
+    uuids = []
+    for (value,) in rows:
+        value = (value or "").strip()
+        if UUID_RE.match(value) and value not in uuids:
+            uuids.append(value)
+    return sorted(uuids)
+
+
+def prune_backups(config_dir: Path) -> None:
+    """نگه‌داشتن فقط ۳ بکاپ آخر کانفیگ."""
+    backups = sorted(config_dir.glob("config.json.bak.*"))
+    for old in backups[:-BACKUPS_TO_KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def run(cmd: list, what: str) -> str:
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        out = (result.stdout or "") + (result.stderr or "")
+        raise RuntimeError(f"{what} failed (exit {result.returncode}): {out.strip()}")
+    return (result.stdout or "").strip()
+
+
+def main() -> int:
+    try:
+        uuids = load_vless_users(panel_db_path())
+    except Exception as e:
+        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        return 1
+
+    if not XRAY_CONFIG.exists():
+        print(f"xray-sync: ERROR: Xray config not found: {XRAY_CONFIG}", file=sys.stderr)
+        return 1
+
+    try:
+        config = json.loads(XRAY_CONFIG.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"xray-sync: ERROR: cannot parse {XRAY_CONFIG}: {e}", file=sys.stderr)
+        return 1
+
+    inbounds = config.get("inbounds")
+    if not isinstance(inbounds, list):
+        print("xray-sync: ERROR: config has no inbounds list", file=sys.stderr)
+        return 1
+
+    found = []
+    for inbound in inbounds:
+        tag = inbound.get("tag")
+        if tag in VLESS_INBOUND_TAGS:
+            settings = inbound.setdefault("settings", {})
+            # شکل هر client دقیقاً همان چیزی است که inbound ها دارند:
+            # {"id": uuid, "flow": "xtls-rprx-vision"} — بقیه فیلدهای
+            # inbound (realitySettings و ...) دست نخورده می‌مانند.
+            settings["clients"] = [
+                {"id": u, "flow": "xtls-rprx-vision"} for u in uuids
+            ]
+            found.append(tag)
+
+    missing = [t for t in VLESS_INBOUND_TAGS if t not in found]
+    if missing:
+        print(
+            "xray-sync: ERROR: VLESS inbounds missing from config: "
+            + ", ".join(missing),
+            file=sys.stderr,
+        )
+        return 1
+
+    # نوشتن کانفیگ جدید در فایل موقت و تست آن، پیش از جایگزینی.
+    tmp_path = XRAY_CONFIG.with_suffix(".json.new")
+    try:
+        tmp_path.write_text(
+            json.dumps(config, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        run([XRAY_BIN, "-test", "-config", str(tmp_path)], "xray -test")
+    except Exception as e:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        return 1
+
+    # تست موفق: بکاپ کانفیگ قبلی، جایگزینی اتمیک، ری‌استارت Xray.
+    try:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = XRAY_CONFIG.with_name(f"config.json.bak.{stamp}")
+        shutil.copy2(XRAY_CONFIG, backup)
+        prune_backups(XRAY_CONFIG.parent)
+        os.replace(tmp_path, XRAY_CONFIG)
+        run(["systemctl", "restart", "xray"], "systemctl restart xray")
+        status = run(["systemctl", "is-active", "xray"], "systemctl is-active xray")
+        if status != "active":
+            print(
+                f"xray-sync: ERROR: xray is not active after restart: {status}",
+                file=sys.stderr,
+            )
+            return 1
+    except Exception as e:
+        print(f"xray-sync: ERROR: {e}", file=sys.stderr)
+        return 1
+
+    print(
+        f"xray-sync: OK — {len(uuids)} VLESS user(s) synced to "
+        f"{len(found)} inbound(s), xray restarted and active"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
