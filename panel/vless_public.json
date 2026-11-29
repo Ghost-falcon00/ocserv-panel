@@ -4,20 +4,8 @@
   "fp": "chrome",
   "flow": "xtls-rprx-vision",
   "inbounds": {
-    "direct": {
-      "port": 8444,
-      "publicKey": "LbR0jhARO44tjgFAxA7lvcNnzH9TXDDQ4BZF1hLXFSU",
-      "shortId": "1a0e78a7"
-    },
-    "warp": {
-      "port": 8445,
-      "publicKey": "YOC8SOaGTACd-_XBs1h-gIjsBZvK7_pAqJh2oaHokUw",
-      "shortId": "964f9bfd"
-    },
-    "proton": {
-      "port": 8446,
-      "publicKey": "P6oXe2BUbAc0PnMnx37MoQ4hGM57TCh9yUFrk5-iX1g",
-      "shortId": "8c413e6d"
-    }
+    "direct": {"port": 8444, "publicKey": "SzqODCQyB6op2QcUVTXPMOIzZFudxhcT3ACZukGlEyw", "shortId": "850e0c10"},
+    "warp": {"port": 8445, "publicKey": "YEPMTr08Fbz_Y6iXUiPLQpJMYz1UPyWg_CCnDwKMzEk", "shortId": "9feb01d4"},
+    "proton": {"port": 8446, "publicKey": "NwyG0wQJIfgpwCUE6fGlvgE_PShxHqYw-_oQWNbfCTk", "shortId": "a52795de"}
   }
 }
