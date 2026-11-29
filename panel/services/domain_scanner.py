@@ -8,6 +8,7 @@ import logging
 import shutil
 from typing import Set
 from sqlalchemy import select
+from config import settings
 from models.database import async_session
 from models.group import UserGroup
 
@@ -51,7 +52,16 @@ STATIC_SUBNETS = {
     ]
 }
 
-HARVEST_FILE = "harvested_ips.json"
+# Harvest cache, anchored to the panel install directory via
+# settings (settings.panel_path, the same pattern the rest of the
+# codebase uses for panel paths) instead of the process working
+# directory. It used to be the relative "harvested_ips.json", so the
+# cache landed wherever uvicorn happened to be started from.
+# NOTE: a harvest file created by an older release at the previous
+# CWD-relative location is orphaned by this move — the cache is
+# re-created at the anchored path on the next scan; no data is
+# migrated, because the file is only a re-discoverable cache.
+HARVEST_FILE = settings.panel_path / "harvested_ips.json"
 
 # Subnet widths used when a single resolved IP is expanded into the
 # block that is actually fed to ipset.
