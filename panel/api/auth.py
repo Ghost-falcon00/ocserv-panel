@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,7 +99,9 @@ class Token(BaseModel):
 
 class AdminCreate(BaseModel):
     username: str
-    password: str
+    # Same floor as install.sh (>= 12 chars); 72-byte cap because
+    # passlib/bcrypt silently truncates longer passwords.
+    password: str = Field(..., min_length=12, max_length=72)
 
 
 class AdminResponse(BaseModel):
@@ -114,8 +116,11 @@ class AdminResponse(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
+    # Deliberately unvalidated: it is verified against the stored hash,
+    # and a length rule here would lock out admins whose existing
+    # password predates the >= 12 rule.
     current_password: str
-    new_password: str
+    new_password: str = Field(..., min_length=12, max_length=72)
 
 
 # ========== Helper Functions ==========
