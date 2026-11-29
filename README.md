@@ -1,14 +1,14 @@
-# OCServ Panel
+# Ghost Panel
 
 <div align="center">
-  <img src="https://img.shields.io/badge/OCServ-Panel-6366f1?style=for-the-badge" alt="OCServ Panel">
+  <img src="https://img.shields.io/badge/Ghost-Panel-6366f1?style=for-the-badge" alt="Ghost Panel">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License">
 </div>
 
 <div align="center">
-  <h3>🌐 پنل مدیریت حرفه‌ای OCServ VPN</h3>
+  <h3>🌐 پنل مدیریت حرفه‌ای VPN</h3>
   <p>مدیریت آسان کاربران، محدودیت حجم و زمان، با رابط کاربری مدرن</p>
 </div>
 
@@ -46,16 +46,16 @@ bash <(curl -sL https://raw.githubusercontent.com/Ghost-falcon00/ocserv-panel/ma
 
 ```bash
 # شروع پنل
-systemctl start ocserv-panel
+systemctl start ghost-panel
 
 # توقف پنل
-systemctl stop ocserv-panel
+systemctl stop ghost-panel
 
 # راه‌اندازی مجدد
-systemctl restart ocserv-panel
+systemctl restart ghost-panel
 
 # مشاهده لاگ
-journalctl -u ocserv-panel -f
+journalctl -u ghost-panel -f
 
 # بروزرسانی پنل (از دایرکتوری نصب)
 bash update.sh
@@ -93,7 +93,7 @@ sudo openconnect --protocol=anyconnect YOUR_SERVER_IP
 ## 📁 ساختار پروژه
 
 ```
-ocserv-panel/
+ghost-panel/
 ├── install.sh          # اسکریپت نصب (نصب تازه؛ uninstall هم دارد)
 ├── update.sh           # اسکریپت بروزرسانی (git pull + مهاجرت + ریستارت)
 ├── panel/
