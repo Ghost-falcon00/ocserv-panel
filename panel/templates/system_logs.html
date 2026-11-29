@@ -130,9 +130,9 @@
                 html += `
                 <div class="live-user-card">
                     <div class="live-user-header">
-                        <span class="live-user-avatar">${user.username.charAt(0).toUpperCase()}</span>
+                        <span class="live-user-avatar">${escapeHtml(user.username.charAt(0).toUpperCase())}</span>
                         <div class="live-user-info">
-                            <strong>${user.username}</strong>
+                            <strong>${escapeHtml(user.username)}</strong>
                             <span class="live-conn-count">${user.connections} اتصال</span>
                         </div>
                         <span class="live-status-dot"></span>
@@ -154,7 +154,7 @@
                         ${totalUsed} / ${maxTraffic}
                     </div>
                     <div class="live-ips">
-                        ${user.client_ips.map(ip => `<span class="live-ip">📱 ${ip}</span>`).join('')}
+                        ${user.client_ips.map(ip => `<span class="live-ip">📱 ${escapeHtml(ip)}</span>`).join('')}
                     </div>
                 </div>`;
             }
