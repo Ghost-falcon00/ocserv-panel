@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from models.user import User
+from models.connection_log import ConnectionLog
 from services.ocserv import ocserv_service
 from services.xray_online import get_xray_online
 from services._common import file_logger, group_connections_by_username
@@ -36,6 +37,26 @@ def _format_bytes(bytes_val: int) -> str:
     return f"{bytes_val:.1f}TB"
 
 
+def _parse_connected_at(raw):
+    """Parse one ocserv ``connected_at`` string, or None.
+
+    get_online_users() builds it as "<date> <time>" (usually ISO
+    "2026-11-29 22:15:30"). Unparseable values return None and the
+    caller falls back to the first-seen time.
+    """
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw).strip())
+    except ValueError:
+        pass
+    try:
+        parsed = datetime.strptime(str(raw).strip(), "%b %d %H:%M:%S")
+        return parsed.replace(year=datetime.utcnow().year)
+    except ValueError:
+        return None
+
+
 def _format_speed(bytes_per_sec: float) -> str:
     """Format speed to human readable"""
     for unit in ['B/s', 'KB/s', 'MB/s', 'GB/s']:
@@ -56,6 +77,9 @@ class TrafficService:
         # api/dashboard.py::get_live_traffic for live speeds — the
         # attribute name is part of that call site, keep it).
         self._last_traffic: Dict[str, Dict[str, int]] = {}
+        # Open ConnectionLog row id per username, for the connection
+        # period currently in progress (see _open/_close_connection_log).
+        self._open_logs: Dict[str, int] = {}
 
     def get_last_traffic(self) -> Dict[str, Dict[str, int]]:
         """Public read of the per-user rx/tx speed cache.
@@ -65,7 +89,58 @@ class TrafficService:
         """
         return self._last_traffic
 
-    async def _update_online_user(self, username, user, connections, vless_online):
+    async def _open_connection_log(self, session, user, connections):
+        """Create the ConnectionLog row for a user first seen online.
+
+        One row per ocserv connection period; the dashboard's
+        today-traffic / today-connections / traffic-chart /
+        recent-connections queries (and api/logs.py) all read these
+        rows — they have been permanently zero since the old writer
+        was deleted. connected_at comes from the ocserv session when
+        it parses, else the first-seen time.
+        """
+        conn = connections[0] if connections else {}
+        log = ConnectionLog(
+            user_id=user.id,
+            username=user.username,
+            client_ip=conn.get("client_ip"),
+            vpn_ip=conn.get("vpn_ip"),
+            user_agent=conn.get("user_agent"),
+            connected_at=_parse_connected_at(conn.get("connected_at"))
+            or datetime.utcnow(),
+        )
+        session.add(log)
+        await session.flush()  # assigns log.id for _open_logs
+        self._open_logs[user.username] = log.id
+        return log
+
+    async def _close_connection_log(self, session, username, traffic_in,
+                                    traffic_out, reason=None):
+        """Fill in the open ConnectionLog row when a user goes offline.
+
+        duration_seconds is a computed property on the model
+        (disconnected_at - connected_at), so only disconnected_at and
+        the traffic counters are written here. traffic_in/out are the
+        session totals (the last occtl snapshot, cumulative across
+        the user's sessions). No open row (e.g. the row was deleted
+        by log cleanup meanwhile) is a silent no-op.
+        """
+        log_id = self._open_logs.pop(username, None)
+        if log_id is None:
+            return
+        result = await session.execute(
+            select(ConnectionLog).where(ConnectionLog.id == log_id)
+        )
+        log = result.scalar_one_or_none()
+        if log is None:
+            return
+        log.disconnected_at = datetime.utcnow()
+        log.traffic_in = traffic_in or 0
+        log.traffic_out = traffic_out or 0
+        if reason:
+            log.disconnect_reason = reason
+
+    async def _update_online_user(self, session, username, user, connections, vless_online):
         """One online (ocserv) user: first-connection/expiry bookkeeping,
         traffic delta + speed, immediate traffic-limit enforcement."""
         # کاربر دوگانه (ocserv + VLESS): تعداد اتصال، مجموع هر دو است.
@@ -77,6 +152,10 @@ class TrafficService:
             vless_n = vless_online.get(username, {}).get("connections", 0) or 0
         user.current_connections = len(connections) + vless_n
         user.is_online = True
+
+        # First sight of this connection period: open its log row.
+        if username not in self._open_logs:
+            await self._open_connection_log(session, user, connections)
 
         # ═══════════════════════════════════════════════════════════
         # اولین اتصال: محاسبه تاریخ انقضا
@@ -161,6 +240,13 @@ class TrafficService:
                 user.is_active = False
                 user.is_online = False
                 user.current_connections = 0
+                # Close the connection log now: the bulk offline pass
+                # below no longer sees this user as online (the flag
+                # above is already flushed), so it would never close it.
+                await self._close_connection_log(
+                    session, username, current_rx, current_tx,
+                    reason="traffic_exceeded",
+                )
                 logger.info(f"User {username} disconnected and locked - traffic exceeded")
 
         # Save current values for next check (including speed for API)
@@ -180,6 +266,19 @@ class TrafficService:
         exactly as before."""
         online_usernames = [u['username'] for u in online_users]
         protected = set(online_usernames) | set(vless_online.keys())
+        # Finalize the ConnectionLog rows of users dropping offline
+        # before the bulk update clears their online flag — the last
+        # occtl snapshot is the connection period's traffic total.
+        stmt = select(User).where(User.is_online == True)
+        if protected:
+            stmt = stmt.where(User.username.notin_(list(protected)))
+        droppers = (await session.execute(stmt)).scalars().all()
+        for dropper in droppers:
+            snap = self._last_traffic.get(dropper.username) or {}
+            await self._close_connection_log(
+                session, dropper.username,
+                snap.get("rx", 0), snap.get("tx", 0),
+            )
         stmt = update(User).where(User.is_online == True)
         if protected:
             stmt = stmt.where(User.username.notin_(list(protected)))
@@ -214,7 +313,7 @@ class TrafficService:
                     continue
 
                 await self._update_online_user(
-                    username, user, connections, vless_online
+                    session, username, user, connections, vless_online
                 )
 
             # Mark offline users — اما کاربرانی که فقط از VLESS وصل‌اند
