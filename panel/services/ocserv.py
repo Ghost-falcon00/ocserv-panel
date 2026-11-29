@@ -252,6 +252,9 @@ class OCServService:
 
             # Format: "        RX: 57634326 (57.6 MB)   TX: 4155174941 (4.2 GB)"
             # Must match line that STARTS with RX: (after whitespace), not "Average bandwidth RX:"
+            # `occtl show user` prints one block (with its own RX:/TX:
+            # line) per session and max-same-clients is 4, so sum
+            # across ALL RX: lines instead of stopping at the first.
             for line in stdout.split('\n'):
                 line = line.strip()
 
@@ -261,15 +264,12 @@ class OCServService:
                     # Extract RX value
                     rx_match = re.search(r'^RX:\s*(\d+)', line)
                     if rx_match:
-                        rx = int(rx_match.group(1))
+                        rx += int(rx_match.group(1))
 
                     # Extract TX value from same line
                     tx_match = re.search(r'TX:\s*(\d+)', line)
                     if tx_match:
-                        tx = int(tx_match.group(1))
-
-                    # Found the line, no need to continue
-                    break
+                        tx += int(tx_match.group(1))
 
             logger.debug(f"Traffic for {username}: RX={rx}, TX={tx}")
             return {"rx": rx, "tx": tx}
