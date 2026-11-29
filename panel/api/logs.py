@@ -6,10 +6,17 @@ API لاگ‌ها
 import asyncio
 import time
 
+from datetime import datetime
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from api.auth import get_current_admin
 from models.admin import Admin
+from models.connection_log import ConnectionLog
+from models.database import get_db
 from services.logging_service import log_reader
 
 router = APIRouter(prefix="/api/logs", tags=["Logs"])
@@ -89,6 +96,73 @@ async def get_all_logs(
         "traffic": _read_logs("traffic", lines),
         "connections": _read_logs("connections", lines),
         "ocserv": _read_logs("ocserv", lines)
+    }
+
+
+def _connection_log_response(log: ConnectionLog) -> dict:
+    """One connection-log row in the shape logs.html renders."""
+    return {
+        "id": log.id,
+        "username": log.username,
+        "client_ip": log.client_ip,
+        "vpn_ip": log.vpn_ip,
+        "connected_at": log.connected_at.isoformat() if log.connected_at else None,
+        "disconnected_at": log.disconnected_at.isoformat() if log.disconnected_at else None,
+        "duration_seconds": log.duration_seconds if log.connected_at else 0,
+        "traffic_in": log.traffic_in or 0,
+        "traffic_out": log.traffic_out or 0,
+    }
+
+
+@router.get("")
+async def list_connection_logs(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=50, ge=1, le=100),
+    username: Optional[str] = Query(default=None),
+    from_date: Optional[str] = Query(default=None),
+    to_date: Optional[str] = Query(default=None),
+    current_admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """لیست لاگ‌های اتصال با فیلتر و صفحه‌بندی (صفحه لاگ‌ها)"""
+    query = select(ConnectionLog)
+
+    if username:
+        query = query.where(ConnectionLog.username.ilike(f"%{username}%"))
+
+    if from_date:
+        try:
+            start = datetime.fromisoformat(from_date)
+        except ValueError:
+            start = None
+        if start is not None:
+            query = query.where(ConnectionLog.connected_at >= start)
+
+    if to_date:
+        try:
+            end = datetime.fromisoformat(to_date)
+        except ValueError:
+            end = None
+        if end is not None:
+            query = query.where(ConnectionLog.connected_at <= end)
+
+    count_result = await db.execute(
+        select(func.count()).select_from(query.subquery())
+    )
+    total = count_result.scalar() or 0
+
+    query = query.order_by(ConnectionLog.connected_at.desc())
+    query = query.offset((page - 1) * per_page).limit(per_page)
+
+    result = await db.execute(query)
+    logs = result.scalars().all()
+
+    return {
+        "logs": [_connection_log_response(log) for log in logs],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "pages": (total + per_page - 1) // per_page
     }
 
 
