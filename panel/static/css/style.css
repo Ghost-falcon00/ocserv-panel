@@ -2803,6 +2803,35 @@ textarea:focus {
     color: var(--text-muted);
 }
 
+/* Disconnect button in an online-user block: an icon alone is not
+   self-explanatory on a phone (no tooltip on touch), so it carries a
+   visible "قطع اتصال" label. */
+.btn-disconnect {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all var(--transition-fast);
+}
+
+.btn-disconnect:hover {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: white;
+}
+
+.btn-disconnect svg {
+    width: 14px;
+    height: 14px;
+}
+
 @media (max-width: 1024px) {
     .stats-grid.cols-3 {
         grid-template-columns: repeat(2, 1fr);

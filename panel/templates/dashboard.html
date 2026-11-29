@@ -84,7 +84,7 @@
             </div>
             <div class="stat-content">
                 <span class="stat-value" id="live-speed">—</span>
-                <span class="stat-label">سرعت لحظه‌ای</span>
+                <span class="stat-label">سرعت لحظه‌ای کل</span>
                 <span class="stat-sub" id="live-speed-sub">—</span>
             </div>
         </div>
@@ -354,8 +354,12 @@
                 up += Number(r.rx_speed) || 0;
             });
             document.getElementById('live-speed').textContent = fmtSpeedOrDash(down + up);
+            // This card is the TOTAL live speed — the sum of all online
+            // users. Each user's own speed is shown in their block as
+            // "سرعت این کاربر"; the sub-label says so explicitly so the
+            // two speeds are never confused.
             document.getElementById('live-speed-sub').textContent =
-                `↓ دانلود ${fmtSpeedOrDash(down)} · ↑ آپلود ${fmtSpeedOrDash(up)}`;
+                `↓ دانلود ${fmtSpeedOrDash(down)} · ↑ آپلود ${fmtSpeedOrDash(up)} · مجموع کاربران آنلاین`;
         } catch (error) {
             console.error('Error loading live speed:', error);
         }
@@ -382,58 +386,78 @@
         }
     }
 
+    // Services status: never render "خاموش" for a load that has not
+    // happened yet. The static placeholder ("در حال بررسی سرویس‌ها…")
+    // stays until the first successful fetch; a failed fetch retries
+    // once after 3 s and only then keeps the last-known rendering (or
+    // the placeholder, when nothing was ever loaded). A genuinely-off
+    // service still shows "خاموش" once its status is known.
+    let servicesStatusLoaded = false;
+    let servicesStatusRetryTimer = null;
+
+    function renderServicesStatus(data) {
+        const container = document.getElementById('services-list');
+        const ports = data.ports || {};
+        const xrayPorts = ports.xray || {};
+        const xrayPortsText = Object.keys(xrayPorts).length > 0
+            ? Object.values(xrayPorts).join(' · ')
+            : '—';
+
+        const ocservUptime = data.ocserv && data.ocserv.uptime ? data.ocserv.uptime : '—';
+        document.getElementById('server-uptime').textContent =
+            data.ocserv && data.ocserv.online ? `OCServ: ${ocservUptime}` : 'OCServ خاموش است';
+
+        const rows = [
+            {
+                name: 'OCServ',
+                svc: data.ocserv,
+                meta: `پورت ${ports.ocserv_tcp ?? '—'} (TCP/UDP)${data.ocserv && data.ocserv.version ? ' · ' + data.ocserv.version : ''}`
+            },
+            {
+                name: 'Xray (VLESS)',
+                svc: data.xray,
+                meta: `پورت‌ها: ${xrayPortsText}`
+            },
+            {
+                name: 'Nginx',
+                svc: data.nginx,
+                meta: 'پورت 443 / 80'
+            },
+            {
+                name: 'Ghost Panel',
+                svc: data.panel,
+                meta: `پورت ${ports.panel ?? '—'} (داخلی)${data.panel && data.panel.version ? ' · نسخه ' + data.panel.version : ''}`
+            }
+        ];
+
+        container.innerHTML = rows.map(row => {
+            const online = row.svc && row.svc.online;
+            const uptime = row.svc && row.svc.uptime ? row.svc.uptime : '—';
+            return `
+            <div class="svc-row">
+                <span class="status-dot ${online ? 'online' : 'offline'}"></span>
+                <div class="svc-info">
+                    <span class="svc-name">${escapeHtml(row.name)}</span>
+                    <span class="svc-meta">${escapeHtml(row.meta)}</span>
+                </div>
+                <span class="svc-uptime">${online ? escapeHtml(uptime) : 'خاموش'}</span>
+            </div>`;
+        }).join('');
+    }
+
     async function loadServicesStatus() {
         try {
             const data = await apiGet('/api/dashboard/services-status');
-            const container = document.getElementById('services-list');
-            const ports = data.ports || {};
-            const xrayPorts = ports.xray || {};
-            const xrayPortsText = Object.keys(xrayPorts).length > 0
-                ? Object.values(xrayPorts).join(' · ')
-                : '—';
-
-            const ocservUptime = data.ocserv && data.ocserv.uptime ? data.ocserv.uptime : '—';
-            document.getElementById('server-uptime').textContent =
-                data.ocserv && data.ocserv.online ? `OCServ: ${ocservUptime}` : 'OCServ خاموش است';
-
-            const rows = [
-                {
-                    name: 'OCServ',
-                    svc: data.ocserv,
-                    meta: `پورت ${ports.ocserv_tcp ?? '—'} (TCP/UDP)${data.ocserv && data.ocserv.version ? ' · ' + data.ocserv.version : ''}`
-                },
-                {
-                    name: 'Xray (VLESS)',
-                    svc: data.xray,
-                    meta: `پورت‌ها: ${xrayPortsText}`
-                },
-                {
-                    name: 'Nginx',
-                    svc: data.nginx,
-                    meta: 'پورت 443 / 80'
-                },
-                {
-                    name: 'Ghost Panel',
-                    svc: data.panel,
-                    meta: `پورت ${ports.panel ?? '—'} (داخلی)${data.panel && data.panel.version ? ' · نسخه ' + data.panel.version : ''}`
-                }
-            ];
-
-            container.innerHTML = rows.map(row => {
-                const online = row.svc && row.svc.online;
-                const uptime = row.svc && row.svc.uptime ? row.svc.uptime : '—';
-                return `
-                <div class="svc-row">
-                    <span class="status-dot ${online ? 'online' : 'offline'}"></span>
-                    <div class="svc-info">
-                        <span class="svc-name">${escapeHtml(row.name)}</span>
-                        <span class="svc-meta">${escapeHtml(row.meta)}</span>
-                    </div>
-                    <span class="svc-uptime">${online ? escapeHtml(uptime) : 'خاموش'}</span>
-                </div>`;
-            }).join('');
+            servicesStatusLoaded = true;
+            renderServicesStatus(data);
         } catch (error) {
             console.error('Error loading services status:', error);
+            if (!servicesStatusLoaded && !servicesStatusRetryTimer) {
+                servicesStatusRetryTimer = setTimeout(() => {
+                    servicesStatusRetryTimer = null;
+                    loadServicesStatus();
+                }, 3000);
+            }
         }
     }
 
@@ -463,13 +487,19 @@
                 const upload = fmtBytesOrDash(user.rx);
                 const downSpeed = fmtSpeedOrDash(user.down_speed);
                 const upSpeed = fmtSpeedOrDash(user.up_speed);
-                const sessions = (user.sessions || []).map(s => `
+                const sessions = (user.sessions || []).map(s => {
+                    // VLESS has no tunnel IP: show the VPN address only
+                    // when a real one exists (ocserv); never render the
+                    // label with a bare dash for VLESS.
+                    const vpnPart = (s.vpn_ip && s.vpn_ip !== '-' && s.vpn_ip !== '—')
+                        ? `آی‌پی VPN: <span dir="ltr">${escapeHtml(s.vpn_ip)}</span> · ` : '';
+                    return `
                     <div class="conn-session">
                         <span class="proto-badge ${protoClass(s.protocol)}">${escapeHtml(protoLabel(s.protocol))}</span>
-                        <span class="conn-ip" dir="ltr">${escapeHtml(s.client_ip || '—')}</span>
-                        <span class="conn-meta">VPN: <span dir="ltr">${escapeHtml(s.vpn_ip || '—')}</span> · از ${fmtDateTime(s.connected_at)}</span>
-                    </div>
-                `).join('');
+                        <span class="conn-ip">آی‌پی: <span dir="ltr">${escapeHtml(s.client_ip || '—')}</span></span>
+                        <span class="conn-meta">${vpnPart}متصل از ${fmtDateTime(s.connected_at)}</span>
+                    </div>`;
+                }).join('');
                 return `
             <div class="online-user-block">
                 <div class="online-user-head">
@@ -480,13 +510,14 @@
                             ${(user.sessions || []).length > 1 ? `<span class="conn-badge">${user.sessions.length}</span>` : ''}
                         </span>
                         <span class="user-traffic">↓ دانلود ${download} · ↑ آپلود ${upload}</span>
-                        <span class="user-speed">سرعت ↓ ${downSpeed} · ↑ ${upSpeed}</span>
+                        <span class="user-speed">سرعت این کاربر ↓ ${downSpeed} · ↑ ${upSpeed}</span>
                     </div>
-                    <button class="btn-icon danger" data-action="disconnect" data-username="${escapeHtml(user.username)}" title="قطع اتصال">
+                    <button class="btn-disconnect" data-action="disconnect" data-username="${escapeHtml(user.username)}" title="قطع اتصال" aria-label="قطع اتصال کاربر ${escapeHtml(user.username)}">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <line x1="18" y1="6" x2="6" y2="18"/>
                             <line x1="6" y1="6" x2="18" y2="18"/>
                         </svg>
+                        <span>قطع اتصال</span>
                     </button>
                 </div>
                 ${sessions ? `<div class="conn-sessions">${sessions}</div>` : ''}
@@ -551,7 +582,7 @@
                     <span>${escapeHtml(conn.username)}</span>
                 </div>
                 <div class="recent-meta">
-                    <span>${escapeHtml(conn.client_ip || '-')}</span>
+                    <span>${escapeHtml(conn.client_ip || '—')}</span>
                     <span>${formatDate(conn.connected_at)}</span>
                 </div>
             </div>

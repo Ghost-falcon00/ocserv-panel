@@ -147,8 +147,27 @@ class VlessTrafficAccumulator:
         return self._last_stats
 
     async def _today_log(self, session, user, today, today_start, online_map):
-        """Find or create today's VLESS ConnectionLog row for a user."""
+        """Find or create today's VLESS ConnectionLog row for a user.
+
+        One open row per user: an already-open row is reused (and its
+        client IP backfilled when the access log has since seen it),
+        never a second one. A row created while the access log had no
+        IP for the user yet keeps client_ip empty only until the IP is
+        known — so "—" in recent connections means genuinely unknown,
+        not a row that was created too early. An open row from a
+        previous day (connected across midnight, or a stale row the
+        in-memory rollover never saw, e.g. after a panel restart) is
+        closed first, so today's row is the only open one.
+        """
         key = (user.username, today.isoformat())
+        info = online_map.get(user.username) or {}
+        ips = info.get("ips") or []
+        new_ip = ips[0] if ips else None
+
+        def _backfill_ip(log):
+            if new_ip and not log.client_ip:
+                log.client_ip = new_ip
+
         log_id = self._daily_logs.get(key)
         if log_id is not None:
             result = await session.execute(
@@ -156,32 +175,45 @@ class VlessTrafficAccumulator:
             )
             log = result.scalar_one_or_none()
             if log is not None and log.disconnected_at is None:
+                _backfill_ip(log)
                 return log
             # Row was closed/deleted meanwhile; fall through and
             # find-or-create a fresh one.
             self._daily_logs.pop(key, None)
 
-        # Survive a panel restart: reuse today's open VLESS row if one
-        # already exists (the in-memory cache is empty after a restart).
+        # Survive a panel restart: reuse an open VLESS row if one
+        # already exists (the in-memory cache is empty after a
+        # restart). The search is deliberately not restricted to
+        # today: an open row from a previous day would otherwise be
+        # missed and a second open row created next to it. Every
+        # other open row is closed, so at most one stays open.
         result = await session.execute(
             select(ConnectionLog).where(
                 ConnectionLog.username == user.username,
                 ConnectionLog.user_agent == VLESS_LOG_USER_AGENT,
-                ConnectionLog.connected_at >= today_start,
                 ConnectionLog.disconnected_at.is_(None),
-            ).order_by(ConnectionLog.connected_at.desc()).limit(1)
+            ).order_by(ConnectionLog.connected_at.desc())
         )
-        log = result.scalar_one_or_none()
-        if log is not None:
-            self._daily_logs[key] = log.id
-            return log
+        open_rows = result.scalars().all()
+        reuse = None
+        for row in open_rows:
+            if (reuse is None and row.connected_at is not None
+                    and row.connected_at >= today_start):
+                reuse = row
+            else:
+                # Previous-day row (rollover), or a second open row
+                # from today (a duplicate left by an older build):
+                # close it so only one stays open.
+                row.disconnected_at = datetime.utcnow()
+        if reuse is not None:
+            self._daily_logs[key] = reuse.id
+            _backfill_ip(reuse)
+            return reuse
 
-        info = online_map.get(user.username) or {}
-        ips = info.get("ips") or []
         log = ConnectionLog(
             user_id=user.id,
             username=user.username,
-            client_ip=ips[0] if ips else None,
+            client_ip=new_ip,
             vpn_ip="-",
             user_agent=VLESS_LOG_USER_AGENT,
             connected_at=datetime.utcnow(),

@@ -241,9 +241,18 @@ function formatTime(dateStr) {
 
 // ========== Server Status ==========
 
+// Server status (sidebar): neutral "در حال بررسی..." until the first
+// successful fetch — never "متوقف" for a load that has not happened
+// yet. A failed fetch retries once after 3 s; only a fetch that
+// actually returns online:false shows "متوقف". A later failure keeps
+// the last-known state.
+let serverStatusLoaded = false;
+let serverStatusRetryTimer = null;
+
 async function updateServerStatus() {
     try {
         const status = await apiGet('/api/dashboard/server-status');
+        serverStatusLoaded = true;
         const container = document.getElementById('server-status');
 
         if (container) {
@@ -255,6 +264,12 @@ async function updateServerStatus() {
         }
     } catch (error) {
         console.error('Error updating server status:', error);
+        if (!serverStatusLoaded && !serverStatusRetryTimer) {
+            serverStatusRetryTimer = setTimeout(() => {
+                serverStatusRetryTimer = null;
+                updateServerStatus();
+            }, 3000);
+        }
     }
 }
 
