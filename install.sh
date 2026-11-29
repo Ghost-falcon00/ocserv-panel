@@ -772,8 +772,11 @@ setup_firewall() {
         iptables -A FORWARD -s 192.168.100.0/24 -j ACCEPT
     fi
     
-    # MSS Clamping (safe to add)
-    iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+    # MSS Clamping (guarded like the other rules: re-running the
+    # installer must not append a duplicate on every reinstall)
+    if ! iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
+        iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+    fi
     
     # Save iptables rules (non-interactive)
     if command -v netfilter-persistent &> /dev/null; then
