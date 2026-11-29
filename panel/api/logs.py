@@ -6,7 +6,7 @@ API لاگ‌ها
 import asyncio
 import time
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -172,6 +172,28 @@ async def get_log_stats(
 ):
     """آمار فایل‌های لاگ"""
     return log_reader.get_log_stats()
+
+
+@router.get("/stats/summary")
+async def get_log_stats_summary(
+    current_admin: Admin = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """آمار امروز لاگ‌های اتصال (صفحه لاگ‌ها)"""
+    today_start = datetime.combine(date.today(), datetime.min.time())
+    result = await db.execute(
+        select(ConnectionLog).where(ConnectionLog.connected_at >= today_start)
+    )
+    today_logs = result.scalars().all()
+    return {
+        "today": {
+            "connections": len(today_logs),
+            "traffic_total": sum(
+                (log.traffic_in or 0) + (log.traffic_out or 0)
+                for log in today_logs
+            ),
+        }
+    }
 
 
 @router.get("/stream")
