@@ -136,20 +136,6 @@ class User(Base):
     # ═══════════════════════════════════════════════════════════
     
     @property
-    def group_name(self) -> str:
-        """نام گروه کاربر"""
-        if self.group:
-            return self.group.name
-        return None
-
-    @property
-    def group_color(self) -> str:
-        """رنگ گروه کاربر"""
-        if self.group:
-            return self.group.color
-        return None
-
-    @property
     def traffic_remaining(self) -> int:
         """ترافیک باقی‌مانده (bytes)"""
         if self.max_traffic == 0:
@@ -233,14 +219,6 @@ class User(Base):
         """تعداد اسلات اتصال باقی‌مانده"""
         return max(0, self.max_connections - self.current_connections)
     
-    @property
-    def can_add_connection(self) -> bool:
-        """آیا اتصال جدید مجاز است؟"""
-        return (
-            self.can_connect and 
-            self.current_connections < self.max_connections
-        )
-    
     # ═══════════════════════════════════════════════════════════
     # Methods - عملیات
     # ═══════════════════════════════════════════════════════════
@@ -256,17 +234,6 @@ class User(Base):
             self.expire_date = datetime.now() + timedelta(days=days)
         else:
             self.expire_date = self.expire_date + timedelta(days=days)
-    
-    def apply_plan(self, plan: SubscriptionPlan):
-        """اعمال پلن اشتراک"""
-        self.plan_id = plan.id
-        self.max_traffic = plan.traffic_limit
-        self.max_connections = plan.max_connections
-        self.reset_period_days = plan.reset_period_days
-        self.expire_date = datetime.now() + timedelta(days=plan.duration_days)
-        self.used_traffic = 0
-        self.last_reset_date = datetime.now()
-        self.is_active = True
     
     def to_dict(self) -> dict:
         """تبدیل به دیکشنری برای API"""

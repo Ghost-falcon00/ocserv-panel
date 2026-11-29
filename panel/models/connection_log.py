@@ -3,6 +3,8 @@ Connection Log Model
 مدل لاگ اتصالات
 """
 
+from datetime import datetime
+
 from sqlalchemy import Column, Integer, String, DateTime, BigInteger, ForeignKey
 from sqlalchemy.sql import func
 from .database import Base
@@ -48,6 +50,17 @@ class ConnectionLog(Base):
     def duration_seconds(self) -> int:
         """مدت اتصال (ثانیه)"""
         if self.disconnected_at is None:
-            from datetime import datetime
             return int((datetime.now() - self.connected_at).total_seconds())
         return int((self.disconnected_at - self.connected_at).total_seconds())
+
+    def to_dict(self) -> dict:
+        """تبدیل به دیکشنری برای API (داشبورد: آخرین اتصالات)."""
+        return {
+            "id": self.id,
+            "username": self.username,
+            "client_ip": self.client_ip,
+            "connected_at": self.connected_at.isoformat() if self.connected_at else None,
+            "disconnected_at": self.disconnected_at.isoformat() if self.disconnected_at else None,
+            "traffic": self.total_traffic,
+            "status": "online" if self.disconnected_at is None else "offline",
+        }
