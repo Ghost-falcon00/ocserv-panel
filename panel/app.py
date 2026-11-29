@@ -1,6 +1,6 @@
 """
-OCServ Panel - FastAPI Application
-اپلیکیشن اصلی پنل مدیریت OCServ
+Ghost Panel - FastAPI Application
+اپلیکیشن اصلی پنل مدیریت VPN
 """
 
 import asyncio
@@ -169,7 +169,7 @@ _SCHEDULED_JOBS = [
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
     # Startup
-    logger.info("Starting OCServ Panel...")
+    logger.info("Starting Ghost Panel...")
 
     # Initialize database
     await init_db()
@@ -192,13 +192,13 @@ async def lifespan(app: FastAPI):
     # Shutdown
     scanner_task.cancel()
     scheduler.shutdown()
-    logger.info("OCServ Panel stopped")
+    logger.info("Ghost Panel stopped")
 
 
 # Create FastAPI app
 app = FastAPI(
-    title="OCServ Panel",
-    description="پنل مدیریت OCServ VPN",
+    title="Ghost Panel",
+    description="پنل مدیریت VPN",
     version="1.0.0",
     lifespan=lifespan
 )
