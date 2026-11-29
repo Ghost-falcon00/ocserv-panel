@@ -263,6 +263,17 @@ async def get_live_traffic(
         if conn.get('client_ip'):
             user_data[username]['client_ips'].append(conn.get('client_ip'))
 
+    # One query for all online users (was one query per user).
+    # User.username is unique, so the map lookup below is exactly the
+    # old scalar_one_or_none() per username, including None for a
+    # username with no DB row.
+    users_by_name = {}
+    if user_data:
+        users_result = await db.execute(
+            select(User).where(User.username.in_(list(user_data.keys())))
+        )
+        users_by_name = {u.username: u for u in users_result.scalars().all()}
+
     result = []
     for username, data in user_data.items():
         # Get traffic info
@@ -274,8 +285,7 @@ async def get_live_traffic(
         tx_speed = last.get('tx_speed', 0) if last else 0
 
         # Get user from DB
-        user_result = await db.execute(select(User).where(User.username == username))
-        user = user_result.scalar_one_or_none()
+        user = users_by_name.get(username)
 
         result.append({
             'username': username,
@@ -347,27 +357,49 @@ async def get_traffic_chart(
 
     ترافیک ورودی و خروجی در چند روز گذشته
     """
+    today = date.today()
+
+    # The day list is built exactly as the old per-day loop iterated
+    # it (range(days - 1, -1, -1)), including the degenerate case
+    # days <= 0 -> no days (the range is empty then).
+    day_offsets = list(range(days - 1, -1, -1))
+    days_list = [today - timedelta(days=i) for i in day_offsets]
+
     labels = []
     traffic_in = []
     traffic_out = []
-    today = date.today()
-
-    for i in range(days - 1, -1, -1):
-        day = today - timedelta(days=i)
-        day_start = datetime.combine(day, datetime.min.time())
-        day_end = datetime.combine(day, datetime.max.time())
-
-        result = await db.execute(
-            select(ConnectionLog).where(
-                ConnectionLog.connected_at >= day_start,
-                ConnectionLog.connected_at <= day_end
-            )
+    if not days_list:
+        return TrafficChartData(
+            labels=labels,
+            traffic_in=traffic_in,
+            traffic_out=traffic_out
         )
-        logs = result.scalars().all()
 
+    # One grouped query for the whole range (was one query per day).
+    # Each log falls in exactly one day bucket either way: the old
+    # per-day [day_start, day_end] windows are contiguous and cover
+    # this same range, and func.date() buckets by the same naive
+    # timestamp's calendar date. Days with no logs are absent from
+    # the grouped result and filled with 0 below, as before.
+    range_start = datetime.combine(min(days_list), datetime.min.time())
+    range_end = datetime.combine(max(days_list), datetime.max.time())
+    result = await db.execute(
+        select(
+            func.date(ConnectionLog.connected_at),
+            func.coalesce(func.sum(ConnectionLog.traffic_in), 0),
+            func.coalesce(func.sum(ConnectionLog.traffic_out), 0),
+        ).where(
+            ConnectionLog.connected_at >= range_start,
+            ConnectionLog.connected_at <= range_end,
+        ).group_by(func.date(ConnectionLog.connected_at))
+    )
+    by_day = {row[0]: (row[1], row[2]) for row in result.all()}
+
+    for day in days_list:
         labels.append(day.strftime("%m/%d"))
-        traffic_in.append(sum(log.traffic_in for log in logs))
-        traffic_out.append(sum(log.traffic_out for log in logs))
+        day_in, day_out = by_day.get(day.isoformat(), (0, 0))
+        traffic_in.append(day_in)
+        traffic_out.append(day_out)
 
     return TrafficChartData(
         labels=labels,
