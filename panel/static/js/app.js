@@ -7,21 +7,18 @@
 
 const API_BASE = '';
 
-function getToken() {
-    return localStorage.getItem('token');
-}
-
-function setAuthHeader() {
-    return {
-        'Authorization': `Bearer ${getToken()}`,
-        'Content-Type': 'application/json'
-    };
-}
+// Auth is carried by the HttpOnly `access_token` cookie set by the server
+// on login. No token is ever stored in localStorage, and no Authorization
+// header is sent: every request uses `credentials: 'include'` so the
+// browser attaches the cookie.
 
 async function apiRequest(method, endpoint, data = null) {
     const options = {
         method,
-        headers: setAuthHeader()
+        credentials: 'include',
+        headers: {
+            'Content-Type': 'application/json'
+        }
     };
 
     if (data) {
@@ -31,7 +28,6 @@ async function apiRequest(method, endpoint, data = null) {
     const response = await fetch(`${API_BASE}${endpoint}`, options);
 
     if (response.status === 401) {
-        localStorage.removeItem('token');
         window.location.href = '/login';
         throw new Error('Unauthorized');
     }
@@ -64,22 +60,40 @@ async function apiDelete(endpoint, body = null) {
 // ========== Authentication ==========
 
 function checkAuth() {
-    const token = getToken();
-    if (!token) {
+    // Verify the session with the server instead of checking for a token
+    // in localStorage (there is none anymore). The check is async, so this
+    // returns true optimistically and redirects to /login if the session
+    // turns out to be invalid.
+    fetch('/api/auth/me', { credentials: 'include' }).then(response => {
+        if (!response.ok) {
+            window.location.href = '/login';
+        }
+    }).catch(() => {
         window.location.href = '/login';
-        return false;
-    }
+    });
     return true;
 }
 
 function logout() {
-    localStorage.removeItem('token');
-    // Clear auth cookie (set expired)
-    document.cookie = 'access_token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+    // Best-effort cookie clear for any non-HttpOnly copy; the HttpOnly
+    // cookie itself cannot be cleared from JS and expires with the token.
+    document.cookie = 'access_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/;';
     window.location.href = '/login';
 }
 
 // ========== UI Functions ==========
+
+// Escape HTML special chars so backend/user messages are rendered as text,
+// never as markup. Exposed globally for other templates/scripts.
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+window.escapeHtml = escapeHtml;
 
 // Toast notifications
 function showToast(message, type = 'info') {
@@ -89,7 +103,7 @@ function showToast(message, type = 'info') {
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.innerHTML = `
-        <span class="toast-message">${message}</span>
+        <span class="toast-message">${escapeHtml(message)}</span>
         <button class="toast-close" onclick="this.parentElement.remove()">×</button>
     `;
 
