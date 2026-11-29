@@ -350,9 +350,9 @@
         checklist.innerHTML = '<div class="loading-spinner"></div>';
 
         try {
-            // Load all users and group info
+            // Load all users and group info (API caps per_page at 100; 500 would 422)
             const [usersData, groupData] = await Promise.all([
-                apiGet('/api/users?per_page=500'),
+                apiGet('/api/users?per_page=100'),
                 apiGet(`/api/groups/${groupId}`)
             ]);
 
