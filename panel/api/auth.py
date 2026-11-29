@@ -244,6 +244,30 @@ async def login(
     return json_response
 
 
+@router.post("/logout")
+async def logout(request: Request):
+    """
+    خروج از پنل — پاک کردن کوکی توکن
+
+    No token revocation exists in this codebase (a token stays valid
+    until it expires), so this only clears the HttpOnly cookie
+    server-side. The frontend logout() must call this endpoint: the
+    cookie is HttpOnly, so JS cannot clear it itself.
+    """
+    response = JSONResponse(content={"message": "با موفقیت خارج شدید"})
+    response.delete_cookie(
+        key="access_token",
+        path="/",
+        httponly=True,
+        samesite="strict",
+        # Mirror login: the cookie is Secure only on HTTPS, and a
+        # deletion Set-Cookie must carry the same Secure flag to
+        # overwrite it.
+        secure=(request.url.scheme == "https"),
+    )
+    return response
+
+
 @router.get("/me", response_model=AdminResponse)
 async def get_current_admin_info(
     current_admin: Admin = Depends(get_current_admin)
