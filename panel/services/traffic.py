@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.user import User
 from models.connection_log import ConnectionLog
 from services.ocserv import ocserv_service
+from services import vless as vless_service
 from services.xray_online import get_xray_online
 from services._common import file_logger, group_connections_by_username
 import logging
@@ -142,7 +143,14 @@ class TrafficService:
 
     async def _update_online_user(self, session, username, user, connections, vless_online):
         """One online (ocserv) user: first-connection/expiry bookkeeping,
-        traffic delta + speed, immediate traffic-limit enforcement."""
+        traffic delta + speed, immediate traffic-limit enforcement.
+
+        Returns True when this pass newly deactivated the user (active
+        -> inactive on traffic-exceeded), so the caller can sync Xray
+        once after commit. A user who was already inactive returns
+        False — re-syncing on every poll would restart Xray every
+        10 seconds for a user who is already blocked.
+        """
         # کاربر دوگانه (ocserv + VLESS): تعداد اتصال، مجموع هر دو است.
         # بدون این جمع، این تسک (هر ۱۰ ثانیه) current_connections را
         # فقط با نشست‌های ocserv بازنویسی می‌کرد و وضعیت VLESS
@@ -189,7 +197,7 @@ class TrafficService:
             # online flag / connection count above are already set
             # from the (successful) show-users read.
             logger.warning(f"Skipping traffic update for {username}: occtl read failed")
-            return
+            return False
         current_rx = traffic['rx']
         current_tx = traffic['tx']
 
@@ -223,6 +231,11 @@ class TrafficService:
             f"TOTAL:{_format_bytes(user.used_traffic)}"
         )
 
+        # True only when this pass newly deactivates the user
+        # (active -> inactive on traffic-exceeded); the caller syncs
+        # Xray once after commit in that case.
+        newly_deactivated = False
+
         if delta_total > 0:
             # Update user's used_traffic
             user.used_traffic += delta_total
@@ -237,6 +250,10 @@ class TrafficService:
                 connection_logger.info(f"BLOCKED | USER:{username} | REASON:traffic_exceeded | LIMIT:{_format_bytes(user.max_traffic)}")
                 await ocserv_service.disconnect_user(username)
                 await ocserv_service.lock_user(username)
+                # Only a fresh active -> inactive transition needs an
+                # Xray sync; an already-inactive user over quota must
+                # not restart Xray on every poll.
+                newly_deactivated = user.is_active
                 user.is_active = False
                 user.is_online = False
                 user.current_connections = 0
@@ -257,6 +274,7 @@ class TrafficService:
             'rx_speed': speed_rx,
             'tx_speed': speed_tx
         }
+        return newly_deactivated
 
     async def _mark_offline_users(self, session, online_users, vless_online):
         """Mark users offline who are in neither the ocserv list nor the
@@ -302,6 +320,10 @@ class TrafficService:
             # was copy-pasted here and in quota.check_connection_limits).
             user_connections = group_connections_by_username(online_users)
 
+            # True when any user was newly deactivated in this pass;
+            # the Xray sync runs once after commit, below.
+            sync_needed = False
+
             for username, connections in user_connections.items():
                 # Get user from database
                 result = await session.execute(
@@ -312,9 +334,10 @@ class TrafficService:
                 if not user:
                     continue
 
-                await self._update_online_user(
+                if await self._update_online_user(
                     session, username, user, connections, vless_online
-                )
+                ):
+                    sync_needed = True
 
             # Mark offline users — اما کاربرانی که فقط از VLESS وصل‌اند
             # (در لیست ocserv نیستند) آفلاین نمی‌شوند؛ وضعیتشان را
@@ -333,6 +356,16 @@ class TrafficService:
             }
 
             await session.commit()
+
+            # The deactivation is committed now, so the sync reads the
+            # new is_active=False and drops the user from the Xray
+            # inbounds. (Running it before the commit would read the
+            # old state and re-add the user.) Best-effort: a failure
+            # never rolls the DB change back.
+            if sync_needed:
+                await vless_service.sync_xray_after_quota_change(
+                    "traffic limit exceeded"
+                )
 
         except Exception as e:
             logger.error(f"Error updating traffic: {e}")

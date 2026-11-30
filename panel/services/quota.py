@@ -10,6 +10,7 @@ from sqlalchemy import select
 from models.database import async_session
 from models.user import User
 from services.ocserv import ocserv_service
+from services import vless as vless_service
 from services.xray_online import get_xray_online
 from config import settings
 from services._common import group_connections_by_username, validated_ip
@@ -352,13 +353,25 @@ class QuotaService:
         """بررسی محدودیت‌های تمام کاربران"""
         async with async_session() as session:
             try:
-                # Get all active users
-                result = await session.execute(
-                    select(User).where(User.is_active == True)
-                )
+                # All users, not just active ones: an inactive user
+                # whose traffic period rolled over must be re-activated
+                # by the auto-reset branch below, and only then can the
+                # sync put them back in the Xray inbounds. Inactive
+                # users with no reset due are skipped, exactly as
+                # before (they were never selected).
+                result = await session.execute(select(User))
                 users = result.scalars().all()
 
+                # True when any user's active state changed in this
+                # pass (deactivated for traffic/expiry, or re-activated
+                # by the auto traffic reset) — the Xray sync runs once
+                # at the end, after commit.
+                sync_needed = False
+
                 for user in users:
+                    if not user.is_active and not user.needs_traffic_reset:
+                        continue
+                    was_active = user.is_active
                     # ═══════════════════════════════════════════════════════════
                     # بررسی ریست خودکار حجم
                     # ═══════════════════════════════════════════════════════════
@@ -404,7 +417,18 @@ class QuotaService:
                             logger.info(f"Locked offline user {user.username}: {reason}")
                         await ocserv_service.lock_user(user.username)
 
+                    if user.is_active != was_active:
+                        sync_needed = True
+
                 await session.commit()
+
+                # After commit, so the sync reads the new active
+                # states. Best-effort: a failure never rolls the DB
+                # change back.
+                if sync_needed:
+                    await vless_service.sync_xray_after_quota_change(
+                        "quota/expiry change"
+                    )
 
             except Exception as e:
                 logger.error(f"Error checking quotas: {e}")

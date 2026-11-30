@@ -453,3 +453,36 @@ async def run_xray_sync() -> tuple:
     except Exception as e:
         logger.error(f"xray-sync execution failed: {e}")
         return False, str(e)
+
+
+async def sync_xray_after_quota_change(reason: str) -> None:
+    """Best-effort Xray sync after a quota-driven active-state change.
+
+    Called by the traffic poller (services/traffic.py) and the
+    periodic quota check (services/quota.py) after they commit a
+    deactivation (traffic-exceeded / expired) or a re-activation
+    (auto traffic reset). The sync is what actually removes a
+    deactivated user's UUID from the VLESS + VMess inbounds — the
+    DB flag alone does not block them, Xray only checks its client
+    lists.
+
+    Best-effort by design: the DB change is already committed when
+    this runs, so a sync failure must not roll it back or crash the
+    caller. The DB change stands and the next enforcement pass
+    retries the sync.
+    """
+    try:
+        ok, message = await run_xray_sync()
+    except Exception as e:
+        logger.warning(
+            f"xray-sync error after quota change ({reason}): {e} — "
+            "DB change stands; sync will be retried next pass"
+        )
+        return
+    if ok:
+        logger.info(f"xray-sync OK after quota change ({reason}): {message}")
+    else:
+        logger.warning(
+            f"xray-sync FAILED after quota change ({reason}): {message} — "
+            "DB change stands; sync will be retried next pass"
+        )
